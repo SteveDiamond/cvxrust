@@ -49,28 +49,19 @@ pub(super) fn eval_reshape(a: Array, shape: &Shape) -> crate::Result<Array> {
     }
 }
 
-pub(super) fn eval_index(a: Array, spec: &IndexSpec) -> crate::Result<Array> {
+pub(super) fn eval_index(a: Array, shape: &Shape, spec: &IndexSpec) -> crate::Result<Array> {
+    super::check_shape(&a, shape)?;
+    spec.validate_for(shape)?;
     let m = arr_to_dense(a);
     let nrows = m.nrows();
     let ncols = m.ncols();
 
     match spec.ranges.as_slice() {
         [Some((start, stop, step))] => {
-            if *stop > nrows * ncols {
-                return Err(crate::CvxError::InvalidProblem(
-                    "Index out of bounds during evaluation".into(),
-                ));
-            }
-            let indices: Vec<usize> = (*start..*stop).step_by(*step).collect();
-            // For column vectors, index rows; otherwise index flat (column-major)
-            let data: Vec<f64> = if ncols == 1 {
-                indices.iter().map(|&i| m[(i, 0)]).collect()
+            if spec.drop_axes[0] {
+                Ok(Array::Scalar(m[(*start, 0)]))
             } else {
-                indices.iter().map(|&i| m.as_slice()[i]).collect()
-            };
-            if spec.drop_axes.first().copied().unwrap_or(false) && data.len() == 1 {
-                Ok(Array::Scalar(data[0]))
-            } else {
+                let data: Vec<_> = (*start..*stop).step_by(*step).map(|i| m[(i, 0)]).collect();
                 Ok(Array::Dense(DMatrix::from_vec(data.len(), 1, data)))
             }
         }
@@ -84,13 +75,8 @@ pub(super) fn eval_index(a: Array, spec: &IndexSpec) -> crate::Result<Array> {
                 Some((s, e, step)) => (*s..*e).step_by(*step).collect(),
                 None => (0..ncols).collect(),
             };
-            if row_range.iter().any(|&i| i >= nrows) || col_range.iter().any(|&i| i >= ncols) {
-                return Err(crate::CvxError::InvalidProblem(
-                    "Index out of bounds during evaluation".into(),
-                ));
-            }
-            let row_drop = spec.drop_axes.first().copied().unwrap_or(false);
-            let col_drop = spec.drop_axes.get(1).copied().unwrap_or(false);
+            let row_drop = spec.drop_axes[0];
+            let col_drop = spec.drop_axes[1];
             if row_drop && !col_drop {
                 let data: Vec<f64> = col_range.iter().map(|&j| m[(row_range[0], j)]).collect();
                 return Ok(Array::Dense(DMatrix::from_vec(data.len(), 1, data)));

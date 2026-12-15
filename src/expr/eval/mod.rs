@@ -120,7 +120,7 @@ impl Expr {
             Expr::Promote(a, shape) => eval_promote(evaluate(a)?, shape),
             Expr::Sum(a, axis) => eval_sum(evaluate(a)?, *axis),
             Expr::Reshape(a, shape) => eval_reshape(evaluate(a)?, shape),
-            Expr::Index(a, spec) => eval_index(evaluate(a)?, spec),
+            Expr::Index(a, spec) => eval_index(evaluate(a)?, &a.shape(), spec),
             Expr::VStack(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs.iter().map(|e| evaluate(e)).collect();
                 eval_vstack(arrs?)

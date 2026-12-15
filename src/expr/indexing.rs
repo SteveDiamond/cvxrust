@@ -19,6 +19,9 @@ pub enum AxisIndex {
 }
 
 /// Specification for indexing operations.
+///
+/// Provide one selector per axis. A single range can also select rows of a
+/// column matrix. Use [`IndexSpec::all`] to preserve every axis.
 #[derive(Debug, Clone)]
 pub struct IndexSpec {
     /// Ranges for each dimension: (start, stop, step).
@@ -33,7 +36,10 @@ impl IndexSpec {
     pub fn element(indices: Vec<usize>) -> Self {
         let len = indices.len();
         IndexSpec {
-            ranges: indices.into_iter().map(|i| Some((i, i + 1, 1))).collect(),
+            ranges: indices
+                .into_iter()
+                .map(|i| Some((i, i.saturating_add(1), 1)))
+                .collect(),
             drop_axes: vec![true; len],
         }
     }
@@ -52,6 +58,37 @@ impl IndexSpec {
             ranges: vec![None],
             drop_axes: vec![false],
         }
+    }
+
+    pub(crate) fn validate_for(&self, base: &Shape) -> crate::Result<()> {
+        let valid_axes = match self.ranges.as_slice() {
+            [None] => true,
+            [Some(_)] => base.is_vector() || (base.is_matrix() && base.cols() == 1),
+            [_, _] => base.is_matrix(),
+            _ => false,
+        };
+        if !valid_axes || self.ranges.len() != self.drop_axes.len() {
+            return Err(crate::CvxError::InvalidProblem(format!(
+                "Index selectors do not match shape {base}"
+            )));
+        }
+        for (axis, (range, &drop)) in self.ranges.iter().zip(&self.drop_axes).enumerate() {
+            let valid = match *range {
+                None => !drop,
+                Some((start, stop, step)) => {
+                    step > 0
+                        && start <= stop
+                        && stop <= base.dims()[axis]
+                        && (!drop || (stop - start).div_ceil(step) == 1)
+                }
+            };
+            if !valid {
+                return Err(crate::CvxError::InvalidProblem(format!(
+                    "Invalid index on axis {axis} of shape {base}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Compute the output shape when this spec is applied to a base shape.

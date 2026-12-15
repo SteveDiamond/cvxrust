@@ -12,7 +12,7 @@ impl Expr {
     ///
     /// Shared subexpressions and clones with the same ID are visited repeatedly
     /// so callers can observe all occurrence-specific metadata.
-    pub(crate) fn visit(&self, on_node: &mut impl FnMut(&Expr)) {
+    pub(crate) fn visit<'a>(&'a self, on_node: &mut impl FnMut(&'a Expr)) {
         on_node(self);
         match self {
             Expr::Variable(_) | Expr::Constant(_) => {}

@@ -362,25 +362,23 @@ fn test_eval_matmul_rejects_incompatible_shapes() {
 #[test]
 fn test_eval_matmul_rejects_mismatched_outer_dimensions() {
     let ctx = TestCtx(HashMap::new());
-    // The flat slice declares a 1 x 3 row but evaluates to a 1 x 1 matrix.
-    let row = Expr::Index(Arc::new(ones((2, 3))), crate::expr::IndexSpec::range(0, 1));
-    // The inner dimensions agree in both products. Only one operand is malformed.
+    // Supply a 1 x 1 value for a nonscalar variable. The inner dimensions still agree.
     for expr in [
-        matmul(&transpose(&row), &ones((1, 2))),
-        matmul(&ones((2, 1)), &row),
+        matmul(&variable((3, 1)), &ones((1, 2))),
+        matmul(&ones((2, 1)), &variable((1, 3))),
     ] {
-        assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+        let result = expr.eval_with(|child| match child {
+            Expr::Variable(_) => Ok(Array::Scalar(1.0)),
+            _ => child.value(&ctx),
+        });
+        assert!(matches!(result, Err(CvxError::InvalidProblem(_))));
     }
 }
 
 #[test]
 fn test_eval_rejects_mismatched_compound_operand_shape() {
     let (vector, ctx) = make_var_vec(vec![1.0, 2.0, 3.0]);
-    // A flat index into a matrix yields one entry, but declares a row.
-    let operand = Expr::Index(
-        Arc::new(ones((2, 3))),
-        crate::expr::IndexSpec::element(vec![0]),
-    );
+    let operand = reshape(&ones(3), 3);
     for expr in direct_elementwise(&operand, &constant(2.0))
         .into_iter()
         .chain([
@@ -391,7 +389,11 @@ fn test_eval_rejects_mismatched_compound_operand_shape() {
             matmul(&operand, &operand),
         ])
     {
-        assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+        let result = expr.eval_with(|child| match child {
+            Expr::Reshape(..) => Ok(Array::Scalar(1.0)),
+            _ => child.value(&ctx),
+        });
+        assert!(matches!(result, Err(CvxError::InvalidProblem(_))));
     }
 }
 

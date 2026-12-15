@@ -67,6 +67,7 @@ fn sorted_variables(shapes: VariableShapes) -> Vec<(ExprId, Shape)> {
 
 fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<()> {
     let mut validation = Ok(());
+    let mut indices = Vec::new();
     expr.visit(&mut |node| {
         if validation.is_err() {
             return;
@@ -74,10 +75,19 @@ fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<
         validation = match node {
             Expr::Variable(v) => validate_shape(&v.shape, shapes.insert(v.id, v.shape.clone())),
             Expr::Promote(_, shape) | Expr::Reshape(_, shape) => shape.validate_rank(),
+            Expr::Index(source, spec) => {
+                indices.push((source, spec));
+                Ok(())
+            }
             _ => Ok(()),
         };
     });
-    validation
+    validation?;
+    // Validate inner selectors before computing the shapes of outer selections.
+    for (source, spec) in indices.into_iter().rev() {
+        spec.validate_for(&source.shape())?;
+    }
+    Ok(())
 }
 
 fn validate_shape(shape: &Shape, previous: Option<Shape>) -> Result<()> {
