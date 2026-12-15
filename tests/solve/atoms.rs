@@ -551,6 +551,7 @@ fn test_single_element() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     assert!(
         (value - 5.0).abs() < TOL,
@@ -569,6 +570,7 @@ fn test_constant_objective() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     assert!(
         (value - 1.0).abs() < TOL,
@@ -591,6 +593,7 @@ fn test_tight_constraints() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     assert!(
         (value - 3.0).abs() < TOL,

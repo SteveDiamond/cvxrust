@@ -24,6 +24,7 @@ fn test_sum_squares_scalar_constrained() -> Result<()> {
         .constraint(constraint!(x <= 1.0))
         .solve()
         .unwrap();
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let reported = sol.value.unwrap();
     let eval_sq = sum_squares(&residual).value(&sol)?.as_scalar()?;
@@ -57,6 +58,7 @@ fn test_sum_squares_vector_constrained() -> Result<()> {
         .constraint(constraint!(x <= 2.0))
         .solve()
         .unwrap();
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let reported = sol.value.unwrap();
     let eval_sq = sum_squares(&residual).value(&sol)?.as_scalar()?;
@@ -94,6 +96,7 @@ fn test_sum_squares_matmul_constrained() -> Result<()> {
         .constraint(constraint!(x <= 1.0))
         .solve()
         .unwrap();
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let reported = sol.value.unwrap();
     let eval_sq = sum_squares(&residual).value(&sol)?.as_scalar()?;
@@ -125,6 +128,7 @@ fn test_sum_squares_constraint_uses_square_not_norm() -> Result<()> {
         .subject_to([sum_squares(&x).le(4.0), x.ge(0.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 2.0).abs() < TOL);
     assert!((x.value(&sol)?.as_scalar()? - 2.0).abs() < TOL);
@@ -139,6 +143,7 @@ fn test_quad_over_lin_uses_denominator() -> Result<()> {
         .subject_to([quad_over_lin(&x, &constant(0.5)).le(2.0), x.ge(0.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((x.value(&sol)?.as_scalar()? - 1.0).abs() < TOL);
     Ok(())
@@ -153,6 +158,7 @@ fn test_quad_over_lin_uses_variable_denominator() -> Result<()> {
         .subject_to([quad_over_lin(&x, &y).le(2.0), x.ge(0.0), y.eq(0.5)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((x.value(&sol)?.as_scalar()? - 1.0).abs() < TOL);
     Ok(())
@@ -166,6 +172,7 @@ fn test_quad_over_lin_objective_constant_denominator() -> Result<()> {
         .subject_to([x.ge(2.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 8.0).abs() < TOL);
     assert!((x.value(&sol)?.as_scalar()? - 2.0).abs() < TOL);
@@ -181,6 +188,7 @@ fn test_quad_over_lin_objective_variable_denominator() {
         .subject_to([x.eq(2.0), y.eq(2.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 2.0).abs() < TOL);
 }
@@ -193,6 +201,7 @@ fn test_power_zero_is_constant_one() {
         .subject_to([x.ge(1.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 1.0).abs() < TOL);
 }
@@ -205,6 +214,7 @@ fn test_power_zero_vector_is_constant_one_elementwise() {
         .subject_to([x.ge(1.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 3.0).abs() < TOL);
 }
@@ -217,6 +227,7 @@ fn test_power_two_is_elementwise() {
         .subject_to([power(&x, 2.0).le(constant_vec(vec![1.0, 4.0])), x.ge(0.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 3.0).abs() < TOL);
 
@@ -238,6 +249,7 @@ fn test_extract_element_matrix_constants_use_column_major_order() {
         .subject_to([power(&(&x + &offset), 2.0).le(upper_sq)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     if let Array::Dense(x_vals) = x.value(&sol).unwrap() {
         assert!((x_vals[(0, 0)] - 1.0).abs() < TOL);
@@ -257,6 +269,7 @@ fn test_sum_axis_constraints_are_not_total_sum() {
         .subject_to([x.ge(0.0), sum_axis(&x, 0).eq(constant_vec(vec![1.0, 2.0]))])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let vals = x.value(&sol).unwrap();
     if let Array::Dense(m) = vals {
@@ -275,6 +288,7 @@ fn test_sum_axis_one_constraints_are_not_total_sum() {
         .subject_to([x.ge(0.0), sum_axis(&x, 1).eq(constant_vec(vec![1.0, 2.0]))])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let vals = x.value(&sol).unwrap();
     if let Array::Dense(m) = vals {
@@ -294,6 +308,7 @@ fn test_scalar_affine_broadcasts_in_vector_constraint() -> Result<()> {
         .subject_to([x.le(y.clone()), y.le(1.0), x.ge(0.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 2.0).abs() < TOL);
     assert!((y.value(&sol)?.as_scalar()? - 1.0).abs() < TOL);
@@ -316,6 +331,7 @@ fn test_constant_vector_times_scalar_affine_broadcasts() {
         .subject_to([y.eq(1.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 5.0).abs() < TOL);
 
@@ -335,6 +351,7 @@ fn test_norm1_matrix_variable_canonicalizes_flat_aux_constraints() {
         .subject_to([x.ge(1.0)])
         .solve()
         .expect("matrix norm1 problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 6.0).abs() < TOL);
 }
@@ -347,6 +364,7 @@ fn test_norm_inf_matrix_variable_canonicalizes_flat_aux_constraints() {
         .subject_to([sum(&x).eq(6.0)])
         .solve()
         .expect("matrix norm_inf problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 1.0).abs() < TOL);
 }
@@ -359,6 +377,7 @@ fn test_sum_squares_matrix_argument_flattens_soc_stack() {
         .subject_to([sum_squares(&x).le(1.0)])
         .solve()
         .expect("matrix sum_squares constraint should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 6.0_f64.sqrt()).abs() < TOL);
 }
@@ -371,6 +390,7 @@ fn test_quad_over_lin_matrix_argument_flattens_soc_stack() {
         .subject_to([quad_over_lin(&x, &constant(1.0)).le(1.0)])
         .solve()
         .expect("matrix quad_over_lin constraint should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 6.0_f64.sqrt()).abs() < TOL);
 }
@@ -406,6 +426,7 @@ fn test_vstack_matrix_constraint_uses_column_major_interleaving() -> Result<()> 
         .subject_to([vstack(vec![x.clone(), y.clone()]).eq(target)])
         .solve()
         .expect("matrix vstack equality should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     if let Array::Dense(x_vals) = x.value(&sol)? {
         assert!((x_vals[(0, 0)] - 1.0).abs() < TOL);

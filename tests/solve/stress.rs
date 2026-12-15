@@ -69,6 +69,7 @@ fn test_quad_form_3x3() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     let expected = 6.0 / 11.0;
     let rel_err = (value - expected).abs() / (1.0 + expected.abs());
@@ -154,6 +155,7 @@ fn test_matmul_nonsquare() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     let expected = 3.0;
     let rel_err = (value - expected).abs() / (1.0 + expected.abs());
@@ -190,6 +192,7 @@ fn test_right_matmul_row_vector() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     let expected = 21.0;
     let rel_err = (value - expected).abs() / (1.0 + expected.abs());
@@ -222,6 +225,7 @@ fn test_multi_variable_objective() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     // optimal: all = 1, value = 3 + 2*2 + 3*1 = 3 + 4 + 3 = 10
     let expected = 10.0;
@@ -251,6 +255,7 @@ fn test_shared_variable() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     let expected = 3.0_f64.sqrt();
     let rel_err = (value - expected).abs() / (1.0 + expected.abs());
@@ -305,6 +310,7 @@ fn test_vstack_objective() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     // optimal: x = [0.5, 0.5], y = [0.5, 0.5], norm = sqrt(4 * 0.25) = 1
     let expected = 1.0;
@@ -331,6 +337,7 @@ fn test_vstack_constraint() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     // optimal: all = 1, value = 4
     let expected = 4.0;
@@ -358,6 +365,7 @@ fn test_small_coefficients() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     let expected = 3e-6;
     let rel_err = (value - expected).abs() / (1.0 + expected.abs());
@@ -382,6 +390,7 @@ fn test_large_coefficients() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     let expected = 3e6;
     let rel_err = (value - expected).abs() / (1.0 + expected.abs());
@@ -394,9 +403,9 @@ fn test_large_coefficients() {
     );
 }
 
-/// Near-degenerate constraint (almost parallel)
+/// Redundant equalities with a unique feasible point.
 #[test]
-fn test_near_degenerate() {
+fn test_near_degenerate() -> Result<()> {
     let x = variable(2);
 
     // The coordinate equality fixes x = [0.5, 0.5], consistent with sum(x) = 1.
@@ -405,10 +414,13 @@ fn test_near_degenerate() {
 
     let prob = Problem::minimize(sum(&x)).subject_to([c1, c2]).build();
 
-    // Should either solve or report numerical issues
-    let result = prob.solve();
-    // We mainly care that it doesn't crash
-    assert!(result.is_ok() || result.is_err());
+    let solution = prob.solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    assert!((solution.value.unwrap() - 1.0).abs() < TOL);
+    let point = x.value(&solution)?;
+    assert!((point[(0, 0)] - 0.5).abs() < TOL);
+    assert!((point[(1, 0)] - 0.5).abs() < TOL);
+    Ok(())
 }
 
 // Constraint combination tests
@@ -440,6 +452,7 @@ fn test_mixed_eq_ineq() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     // optimal: x = [1, 1, 0.5, 0.5] or similar, value = 3
     let expected = 3.0;
@@ -502,6 +515,7 @@ fn test_regression_sparse_constant_constraint() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     // x >= [0, 5, 0] means optimal x = [0, 5, 0], sum = 5
     let expected = 5.0;
@@ -537,6 +551,7 @@ fn test_regression_sparse_matmul() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     let expected = 9.0;
     let rel_err = (value - expected).abs() / (1.0 + expected.abs());
@@ -638,6 +653,7 @@ fn test_deep_nesting() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     let expected = 4.5;
     let rel_err = (value - expected).abs() / (1.0 + expected.abs());
@@ -663,6 +679,7 @@ fn test_expression_reuse() {
         .build();
 
     let solution = prob.solve().expect("should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have value");
     let expected = 6.0;
     let rel_err = (value - expected).abs() / (1.0 + expected.abs());

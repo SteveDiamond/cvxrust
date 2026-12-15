@@ -65,6 +65,7 @@ fn test_broadcasted_affine_constraints_public_workflow() {
     assert!(prob.is_dcp());
 
     let solution = prob.solve().expect("broadcasted problem should solve");
+    assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.expect("should have objective");
     assert!(
         (value - 18.0).abs() < TOL,
@@ -90,6 +91,7 @@ fn test_row_affine_broadcasts_in_matrix_constraint() {
         .subject_to([x.le(row.clone()), row.eq(row_values), x.ge(0.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 12.0).abs() < TOL);
 
@@ -114,6 +116,7 @@ fn test_column_affine_broadcasts_in_matrix_constraint() {
         .subject_to([x.le(col.clone()), col.eq(col_values), x.ge(0.0)])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 9.0).abs() < TOL);
 
@@ -137,6 +140,7 @@ fn test_row_broadcast_constant_times_affine_matrix() {
         .subject_to([x.eq(ones((2, 3)))])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 120.0).abs() < TOL);
 }
@@ -151,6 +155,7 @@ fn test_column_broadcast_constant_times_affine_matrix() {
         .subject_to([x.eq(ones((2, 3)))])
         .solve()
         .expect("problem should solve");
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     assert!((sol.value.unwrap() - 90.0).abs() < TOL);
 }

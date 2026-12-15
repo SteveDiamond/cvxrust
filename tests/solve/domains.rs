@@ -219,6 +219,7 @@ fn sign_attribute_dual_ignores_implicit_scalar_bound() {
         .constraint(x.ge(1.0))
         .solve()
         .unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     // The explicit x >= 1 bound is active; the implicit x >= 0 bound is slack.
     assert!((solution.constraint_dual(0).unwrap() - 1.0).abs() < TOL);
@@ -237,6 +238,7 @@ fn sign_attribute_duals_follow_mixed_constraint_order() {
         .subject_to([x.ge(1.0), y.eq(2.0)])
         .solve()
         .unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     // Stationarity gives multipliers 2 for x >= 1 and -3 for y - 2 == 0.
     assert!((solution.constraint_dual(0).unwrap() - 2.0).abs() < TOL);
@@ -255,6 +257,7 @@ fn sign_attribute_duals_skip_remaining_vector_components() {
         .subject_to([x.ge(constant_vec(vec![1.0, 2.0])), y.ge(-1.0)])
         .solve()
         .unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     // The vector constraint has dual [1, 2], and the scalar constraint has dual 3.
     assert!((solution.constraint_dual(0).unwrap() - 1.0).abs() < TOL);
@@ -275,6 +278,7 @@ fn sign_attribute_duals_map_soc_and_constraint_only_domains() {
         ])
         .solve()
         .unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     // At t = ||[3, 4]|| = 5, the SOC dual is [2, -1.2, -1.6].
     // The equality dual is [-1.2, -1.6], and y >= 1 has multiplier 3.
@@ -288,6 +292,7 @@ fn sign_attribute_duals_map_soc_and_constraint_only_domains() {
 fn sign_attribute_dual_absent_without_explicit_constraints() {
     let x = variable(()).nonneg();
     let solution = Problem::minimize(x).solve().unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     assert!(solution.constraint_dual(0).is_none());
     assert!(solution.has_duals());

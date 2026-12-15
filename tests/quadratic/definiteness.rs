@@ -48,6 +48,7 @@ fn quad_form_accepts_nearly_symmetric_definite_matrices() -> Result<()> {
         let problem = objective.constraint(sum(&x).eq(1.0)).build();
         assert!(problem.is_dcp());
         let solution = problem.solve().unwrap();
+        assert_eq!(solution.status, SolveStatus::Optimal);
         let expected = sign * (2.0 + off_diagonal) / 2.0;
         assert!((solution.value.unwrap() - expected).abs() < 1e-6);
         assert!((q.value(&solution)?.as_scalar()? - expected).abs() < 1e-6);
@@ -56,6 +57,7 @@ fn quad_form_accepts_nearly_symmetric_definite_matrices() -> Result<()> {
         let problem = Problem::maximize(sum(&x)).constraint(bound).build();
         assert!(problem.is_dcp());
         let solution = problem.solve().unwrap();
+        assert_eq!(solution.status, SolveStatus::Optimal);
         let expected = (2.0 / (2.0 + off_diagonal)).sqrt();
         assert!((solution.value.unwrap() - expected).abs() < 1e-6);
         assert!((q.value(&solution)?.as_scalar()? - sign).abs() < 1e-6);
