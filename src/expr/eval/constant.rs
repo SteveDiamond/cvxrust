@@ -66,6 +66,12 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
             InvalidDomain => invalid = true,
         }
     }
+    fold_node(expr, values, invalid)
+}
+
+// Keep validation and arithmetic temporaries out of the recursive traversal.
+fn fold_node(expr: &Expr, mut values: Vec<Array>, invalid: bool) -> Option<ConstantEvaluation> {
+    use ConstantEvaluation::{InvalidDomain, Value};
 
     let corrected_matrix = if let Expr::QuadForm(x, p) = expr {
         let p = p.constant_value()?;
