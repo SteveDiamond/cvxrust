@@ -11,12 +11,6 @@ use super::Array;
 use super::affine::arr_to_dense;
 use crate::expr::Shape;
 
-pub(super) fn broadcast_shape(a: &Shape, b: &Shape) -> crate::Result<Shape> {
-    a.broadcast(b).ok_or_else(|| {
-        crate::CvxError::InvalidProblem(format!("Cannot broadcast shapes {a} and {b}"))
-    })
-}
-
 pub(super) fn broadcast_array(
     array: Array,
     source: &Shape,
@@ -65,7 +59,7 @@ pub(super) fn broadcast_pair(
     b: Array,
     b_shape: &Shape,
 ) -> crate::Result<(Array, Array)> {
-    let target = broadcast_shape(a_shape, b_shape)?;
+    let target = a_shape.try_broadcast(b_shape)?;
     Ok((
         broadcast_array(a, a_shape, &target)?,
         broadcast_array(b, b_shape, &target)?,
@@ -80,7 +74,7 @@ pub(super) fn broadcast_arrays(arrays: Vec<(Array, Shape)>) -> crate::Result<Vec
         .iter()
         .skip(1)
         .try_fold(first_shape.clone(), |shape, (_, next)| {
-            broadcast_shape(&shape, next)
+            shape.try_broadcast(next)
         })?;
     arrays
         .into_iter()

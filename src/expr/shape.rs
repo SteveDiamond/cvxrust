@@ -117,6 +117,56 @@ impl Shape {
         }
     }
 
+    pub(crate) fn try_sum_axis(&self, axis: usize) -> crate::Result<Shape> {
+        match (self.ndim(), axis) {
+            (0 | 1, 0) => Ok(Shape::scalar()),
+            (2, 0) => Ok(Shape::vector(self.cols())),
+            (2, 1) => Ok(Shape::vector(self.rows())),
+            _ => Err(crate::CvxError::InvalidProblem(format!(
+                "axis {axis} out of bounds for shape {self}"
+            ))),
+        }
+    }
+
+    pub(crate) fn try_vstack(&self, other: &Shape) -> crate::Result<Shape> {
+        if self.cols() != other.cols() {
+            return Err(crate::CvxError::InvalidProblem(
+                "vstack requires matching column counts".into(),
+            ));
+        }
+        let rows = self
+            .rows()
+            .checked_add(other.rows())
+            .ok_or_else(|| crate::CvxError::InvalidProblem("vstack row count overflow".into()))?;
+        Ok(Shape::matrix(rows, self.cols()))
+    }
+
+    pub(crate) fn try_hstack(&self, other: &Shape) -> crate::Result<Shape> {
+        if self.rows() != other.rows() {
+            return Err(crate::CvxError::InvalidProblem(
+                "hstack requires matching row counts".into(),
+            ));
+        }
+        let cols = self.cols().checked_add(other.cols()).ok_or_else(|| {
+            crate::CvxError::InvalidProblem("hstack column count overflow".into())
+        })?;
+        Ok(Shape::matrix(self.rows(), cols))
+    }
+
+    pub(crate) fn try_broadcast(&self, other: &Shape) -> crate::Result<Shape> {
+        self.broadcast(other).ok_or_else(|| {
+            crate::CvxError::InvalidProblem(format!("cannot broadcast shapes {self} and {other}"))
+        })
+    }
+
+    pub(crate) fn try_matmul(&self, other: &Shape) -> crate::Result<Shape> {
+        self.matmul(other).ok_or_else(|| {
+            crate::CvxError::InvalidProblem(format!(
+                "cannot matrix-multiply shapes {self} and {other}"
+            ))
+        })
+    }
+
     /// Return the result shape for cvxrust element-wise affine broadcasting.
     pub fn broadcast(&self, other: &Shape) -> Option<Shape> {
         if self == other {
