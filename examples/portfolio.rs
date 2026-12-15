@@ -63,18 +63,13 @@ fn main() -> Result<()> {
         println!("  Asset {}: {:.2}%", assets[i], portfolio[(i, 0)] * 100.0);
     }
 
-    // Evaluate the return at the optimal portfolio.
-    let actual_return = dot(&mu, &x).value(&solution)?.as_scalar()?;
-    println!(
-        "  Actual return (expression eval): {:.2}%",
-        actual_return * 100.0
-    );
-
+    let expected_return = dot(&mu, &x).value(&solution)?.as_scalar()?;
+    assert!(expected_return.is_finite());
     let std_dev = variance.sqrt();
     println!("\nPortfolio Statistics:");
-    println!("  Expected return: 9.00%");
+    println!("  Expected return: {:.2}%", expected_return * 100.0);
     println!("  Risk (std dev): {:.2}%", std_dev * 100.0);
-    println!("  Sharpe ratio: {:.4}", 0.09 / std_dev);
+    println!("  Sharpe ratio: {:.4}", expected_return / std_dev);
 
     // Dual variables (shadow prices)
     println!("\nDual Variables (Shadow Prices):");

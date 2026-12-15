@@ -85,8 +85,8 @@ fn main() -> Result<()> {
     // Evaluate the two terms in the objective.
     let fit_err = loss.value(&solution)?.as_scalar()?;
     let l1_pen = penalty.value(&solution)?.as_scalar()?;
-    println!("  Fit error (expression eval):   {:.6}", fit_err);
-    println!("  L1 penalty (expression eval):  {:.6}", l1_pen);
+    println!("  Squared error: {:.6}", fit_err);
+    println!("  L1 norm: {:.6}", l1_pen);
 
     // LASSO with strong regularization
     println!("\n--- LASSO (lambda = 1.0) ---\n");
