@@ -84,6 +84,36 @@ fn solve_checks_each_variable_occurrence_before_deduplication() {
 }
 
 #[test]
+fn shared_variable_ids_require_matching_storage_dimensions() -> Result<()> {
+    let x = variable(2);
+    let with_shape = |shape| {
+        let Expr::Variable(mut data) = x.clone() else {
+            unreachable!()
+        };
+        data.shape = shape;
+        Expr::Variable(data)
+    };
+
+    for shape in [Shape::scalar(), Shape::vector(0), Shape::matrix(1, 2)] {
+        let other = with_shape(shape);
+        for problem in [
+            Problem::minimize(sum(&x)).constraint(other.eq(1.0)),
+            Problem::minimize(constant(0.0)).subject_to([sum(&other).eq(2.0), x.eq(1.0)]),
+        ] {
+            assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+        }
+    }
+
+    let column = with_shape(Shape::matrix(2, 1));
+    let solution = Problem::minimize(sum(&x))
+        .constraint(column.eq(1.0))
+        .solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    assert_abs_diff_eq!(solution.value.unwrap(), 2.0, epsilon = 1e-7);
+    Ok(())
+}
+
+#[test]
 fn objective_size_is_checked_before_dcp() {
     for (shape, scalar) in [(Shape::scalar(), true), (Shape::vector(2), false)] {
         let problem = Problem::maximize(power(&variable(shape), 2.0)).build();

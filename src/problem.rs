@@ -57,6 +57,23 @@ pub struct Problem {
     pub constraints: Vec<Constraint>,
 }
 
+struct ProblemShapes {
+    variables: Vec<(ExprId, Shape)>,
+    validation: Result<()>,
+}
+
+fn validate_shape(shape: &Shape, previous: Option<Shape>) -> Result<()> {
+    shape.validate_rank()?;
+    if let Some(previous) = previous {
+        if (previous.rows(), previous.cols()) != (shape.rows(), shape.cols()) {
+            return Err(CvxError::InvalidProblem(format!(
+                "Conflicting shapes {previous} and {shape} for the same variable"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Problem {
     /// Create a minimization problem.
     pub fn minimize(expr: Expr) -> ProblemBuilder {
@@ -100,21 +117,24 @@ impl Problem {
         vars
     }
 
-    /// Get all variables with their shapes.
+    /// Get all variables with their shapes, retaining the last occurrence of each ID.
     pub fn variable_shapes(&self) -> Vec<(ExprId, Shape)> {
-        self.collect_variable_shapes(|_| {})
+        self.collect_shapes().variables
     }
 
-    /// Check every declared shape before retaining the last shape for each ID.
-    fn collect_variable_shapes(&self, mut check: impl FnMut(&Shape)) -> Vec<(ExprId, Shape)> {
+    /// Validate every occurrence while collecting the shapes used for solution storage.
+    fn collect_shapes(&self) -> ProblemShapes {
         let mut shapes = std::collections::HashMap::new();
-        let mut visit = |expr: &Expr| match expr {
-            Expr::Variable(v) => {
-                check(&v.shape);
-                shapes.insert(v.id, v.shape.clone());
+        let mut validation = Ok(());
+        let mut visit = |expr: &Expr| {
+            let (shape, previous) = match expr {
+                Expr::Variable(v) => (&v.shape, shapes.insert(v.id, v.shape.clone())),
+                Expr::Promote(_, shape) | Expr::Reshape(_, shape) => (shape, None),
+                _ => return,
+            };
+            if validation.is_ok() {
+                validation = validate_shape(shape, previous);
             }
-            Expr::Promote(_, shape) | Expr::Reshape(_, shape) => check(shape),
-            _ => {}
         };
         self.objective.expr().visit(&mut visit);
         for constraint in &self.constraints {
@@ -123,9 +143,12 @@ impl Problem {
             }
         }
 
-        let mut result: Vec<_> = shapes.into_iter().collect();
-        result.sort_by_key(|(id, _)| id.raw());
-        result
+        let mut variables: Vec<_> = shapes.into_iter().collect();
+        variables.sort_by_key(|(id, _)| id.raw());
+        ProblemShapes {
+            variables,
+            validation,
+        }
     }
 
     /// Solve the problem with default settings.
@@ -153,9 +176,10 @@ impl Problem {
     ///
     /// Returns optimal, infeasible, unbounded, and limit outcomes as `Ok`, including
     /// reduced-accuracy outcomes. Inspect [`Solution::status`] for the termination
-    /// reason. Expressions must be scalars, vectors, or matrices. The objective
-    /// must contain exactly one entry. Validation, solver, and objective
-    /// evaluation errors return `Err`.
+    /// reason. Expressions must be scalars, vectors, or matrices. Occurrences of
+    /// the same variable ID must have matching row and column counts. The
+    /// objective must contain exactly one entry. Validation, solver, and
+    /// objective evaluation errors return `Err`.
     ///
     /// With a returned iterate, [`Solution::value`] contains the original objective
     /// evaluated there, including any `NaN` or infinity produced by evaluation.
@@ -166,13 +190,9 @@ impl Problem {
     /// opposite signs require the variable to be zero. Unused clones have no effect.
     /// Bound tracking is independent for each solve.
     pub fn solve_with(&self, settings: Settings) -> Result<Solution> {
-        let mut ranks = Ok(());
-        let mut all_vars = self.collect_variable_shapes(|shape| {
-            if ranks.is_ok() {
-                ranks = shape.validate_rank();
-            }
-        });
-        ranks?;
+        let shapes = self.collect_shapes();
+        shapes.validation?;
+        let mut all_vars = shapes.variables;
 
         if self
             .objective
