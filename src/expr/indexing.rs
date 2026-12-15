@@ -31,6 +31,15 @@ pub struct IndexSpec {
     pub drop_axes: Vec<bool>,
 }
 
+fn range_len(start: usize, stop: usize, step: usize) -> crate::Result<usize> {
+    if step == 0 || start > stop {
+        return Err(crate::CvxError::InvalidProblem(
+            "Index ranges require start <= stop and a positive step".into(),
+        ));
+    }
+    Ok((stop - start).div_ceil(step))
+}
+
 impl IndexSpec {
     /// Create an index spec for a single element.
     pub fn element(indices: Vec<usize>) -> Self {
@@ -76,10 +85,8 @@ impl IndexSpec {
             let valid = match *range {
                 None => !drop,
                 Some((start, stop, step)) => {
-                    step > 0
-                        && start <= stop
-                        && stop <= base.dims()[axis]
-                        && (!drop || (stop - start).div_ceil(step) == 1)
+                    let len = range_len(start, stop, step)?;
+                    stop <= base.dims()[axis] && (!drop || len == 1)
                 }
             };
             if !valid {
@@ -93,13 +100,18 @@ impl IndexSpec {
 
     /// Compute the output shape when this spec is applied to a base shape.
     pub fn output_shape(&self, base: &Shape) -> Shape {
+        self.try_output_shape(base)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    pub(crate) fn try_output_shape(&self, base: &Shape) -> crate::Result<Shape> {
         let mut new_dims = Vec::new();
         for i in 0..base.ndim() {
             let range = self.ranges.get(i).copied().flatten();
             let drop_axis = self.drop_axes.get(i).copied().unwrap_or(false);
             match range {
                 Some((start, stop, step)) => {
-                    let size = (stop - start).div_ceil(step);
+                    let size = range_len(start, stop, step)?;
                     if !drop_axis {
                         new_dims.push(size);
                     }
@@ -108,10 +120,6 @@ impl IndexSpec {
             }
         }
 
-        if new_dims.is_empty() {
-            Shape::scalar()
-        } else {
-            Shape::from_dims(new_dims)
-        }
+        Ok(Shape::from_dims(new_dims))
     }
 }

@@ -266,6 +266,18 @@ fn quad_form_accepts_column_matrices() {
 }
 
 #[test]
+fn quad_form_rejects_incompatible_products_without_panicking() {
+    let x = matmul(&eye(2), &variable(3));
+    for problem in [
+        Problem::maximize(quad_form(&x, &eye(2))).build(),
+        Problem::minimize(quad_form(&x, &constant(-1.0))).build(),
+    ] {
+        assert!(!problem.is_dcp());
+        assert!(matches!(problem.solve(), Err(CvxError::NotDcp(_))));
+    }
+}
+
+#[test]
 fn quad_form_rejects_mismatched_dimensions() {
     let p = eye(2);
     for shape in [(2, 0), (1, 2), (2, 2), (3, 1)] {

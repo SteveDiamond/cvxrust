@@ -152,104 +152,110 @@ pub enum Expr {
 impl Expr {
     /// Get the shape of the expression.
     pub fn shape(&self) -> Shape {
-        match self {
+        self.try_shape().unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    // Infer only the dimensions needed for this node. Reductions and
+    // promotions can determine their output shape without walking the input.
+    pub(crate) fn try_shape(&self) -> crate::Result<Shape> {
+        use crate::CvxError::InvalidProblem;
+
+        let broadcast = |a: Shape, b: Shape| {
+            a.broadcast(&b)
+                .ok_or_else(|| InvalidProblem(format!("cannot broadcast shapes {a} and {b}")))
+        };
+        Ok(match self {
             Expr::Variable(v) => v.shape.clone(),
             Expr::Constant(c) => c.shape(),
-
-            // Affine
-            Expr::Add(a, b) => a.shape().broadcast(&b.shape()).unwrap_or_else(|| {
-                panic!("cannot broadcast shapes {} and {}", a.shape(), b.shape())
-            }),
-            Expr::Neg(a) => a.shape(),
-            Expr::Mul(a, b) => a.shape().broadcast(&b.shape()).unwrap_or_else(|| {
-                panic!("cannot broadcast shapes {} and {}", a.shape(), b.shape())
-            }),
-            Expr::Promote(_, shape) => shape.clone(),
-            Expr::Sum(a, axis) => {
-                if axis.is_some() {
-                    // Sum along axis reduces that dimension
-                    let dims = a.shape();
-                    match (dims.ndim(), axis.unwrap()) {
-                        (0 | 1, 0) => Shape::scalar(),
-                        (2, 0) => Shape::vector(dims.cols()),
-                        (2, 1) => Shape::vector(dims.rows()),
-                        (_, axis) => panic!("axis {} out of bounds for shape {}", axis, dims),
+            Expr::Add(a, b) | Expr::Mul(a, b) => broadcast(a.try_shape()?, b.try_shape()?)?,
+            Expr::Promote(_, shape) | Expr::Reshape(_, shape) => shape.clone(),
+            Expr::Sum(a, Some(axis)) => {
+                let dims = a.try_shape()?;
+                match (dims.ndim(), axis) {
+                    (0 | 1, 0) => Shape::scalar(),
+                    (2, 0) => Shape::vector(dims.cols()),
+                    (2, 1) => Shape::vector(dims.rows()),
+                    _ => {
+                        return Err(InvalidProblem(format!(
+                            "axis {axis} out of bounds for shape {dims}"
+                        )));
                     }
-                } else {
-                    Shape::scalar()
                 }
             }
-            Expr::Reshape(_, shape) => shape.clone(),
-            Expr::Index(a, spec) => spec.output_shape(&a.shape()),
+            Expr::Index(a, spec) => spec.try_output_shape(&a.try_shape()?)?,
             Expr::VStack(exprs) => {
-                if exprs.is_empty() {
-                    return Shape::scalar();
+                let Some((first, rest)) = exprs.split_first() else {
+                    return Ok(Shape::scalar());
+                };
+                let first = first.try_shape()?;
+                let mut rows = first.rows();
+                for expr in rest {
+                    let shape = expr.try_shape()?;
+                    if shape.cols() != first.cols() {
+                        return Err(InvalidProblem(
+                            "vstack requires matching column counts".into(),
+                        ));
+                    }
+                    rows += shape.rows();
                 }
-                let first = exprs[0].shape();
-                for e in &exprs[1..] {
-                    assert_eq!(
-                        e.shape().cols(),
-                        first.cols(),
-                        "vstack requires matching column counts"
-                    );
-                }
-                let total_rows: usize = exprs.iter().map(|e| e.shape().rows()).sum();
-                Shape::matrix(total_rows, first.cols())
+                Shape::matrix(rows, first.cols())
             }
             Expr::HStack(exprs) => {
-                if exprs.is_empty() {
-                    return Shape::scalar();
+                let Some((first, rest)) = exprs.split_first() else {
+                    return Ok(Shape::scalar());
+                };
+                let first = first.try_shape()?;
+                let mut cols = first.cols();
+                for expr in rest {
+                    let shape = expr.try_shape()?;
+                    if shape.rows() != first.rows() {
+                        return Err(InvalidProblem("hstack requires matching row counts".into()));
+                    }
+                    cols += shape.cols();
                 }
-                let first = exprs[0].shape();
-                for e in &exprs[1..] {
-                    assert_eq!(
-                        e.shape().rows(),
-                        first.rows(),
-                        "hstack requires matching row counts"
-                    );
-                }
-                let total_cols: usize = exprs.iter().map(|e| e.shape().cols()).sum();
-                Shape::matrix(first.rows(), total_cols)
+                Shape::matrix(first.rows(), cols)
             }
-            Expr::Transpose(a) => a.shape().transpose(),
-            Expr::Trace(_) => Shape::scalar(),
-            Expr::MatMul(a, b) => a.shape().matmul(&b.shape()).unwrap_or_else(|| {
-                panic!(
-                    "cannot matrix-multiply shapes {} and {}",
-                    a.shape(),
-                    b.shape()
-                )
-            }),
-
-            // Nonlinear - norms return scalars
-            Expr::Norm1(_) | Expr::Norm2(_) | Expr::NormInf(_) => Shape::scalar(),
-            Expr::Abs(a) | Expr::Pos(a) | Expr::NegPart(a) => a.shape(),
-            Expr::Maximum(exprs) | Expr::Minimum(exprs) => exprs
-                .iter()
-                .map(|expr| expr.shape())
-                .reduce(|a, b| {
-                    a.broadcast(&b)
-                        .unwrap_or_else(|| panic!("cannot broadcast shapes {} and {}", a, b))
-                })
-                .unwrap_or_else(Shape::scalar),
-            Expr::QuadForm(_, _) | Expr::SumSquares(_) | Expr::QuadOverLin(_, _) => Shape::scalar(),
-            // Exponential cone atoms (elementwise)
-            Expr::Exp(a) | Expr::Log(a) | Expr::Entropy(a) | Expr::Power(a, _) => a.shape(),
-            // Additional affine atoms
-            Expr::Cumsum(a, _) => a.shape(),
+            Expr::Transpose(a) => a.try_shape()?.transpose(),
+            Expr::MatMul(a, b) => {
+                let (a, b) = (a.try_shape()?, b.try_shape()?);
+                a.matmul(&b).ok_or_else(|| {
+                    InvalidProblem(format!("cannot matrix-multiply shapes {a} and {b}"))
+                })?
+            }
+            Expr::Sum(_, None)
+            | Expr::Trace(_)
+            | Expr::Norm1(_)
+            | Expr::Norm2(_)
+            | Expr::NormInf(_)
+            | Expr::QuadForm(_, _)
+            | Expr::SumSquares(_)
+            | Expr::QuadOverLin(_, _) => Shape::scalar(),
+            Expr::Neg(a)
+            | Expr::Abs(a)
+            | Expr::Pos(a)
+            | Expr::NegPart(a)
+            | Expr::Exp(a)
+            | Expr::Log(a)
+            | Expr::Entropy(a)
+            | Expr::Power(a, _)
+            | Expr::Cumsum(a, _) => a.try_shape()?,
+            Expr::Maximum(exprs) | Expr::Minimum(exprs) => {
+                let Some((first, rest)) = exprs.split_first() else {
+                    return Ok(Shape::scalar());
+                };
+                rest.iter().try_fold(first.try_shape()?, |shape, expr| {
+                    broadcast(shape, expr.try_shape()?)
+                })?
+            }
             Expr::Diag(a) => {
-                let s = a.shape();
-                if s.is_vector() {
-                    // Vector to diagonal matrix: n -> (n, n)
-                    let n = s.size();
-                    Shape::matrix(n, n)
+                let shape = a.try_shape()?;
+                if shape.is_vector() {
+                    Shape::matrix(shape.rows(), shape.rows())
                 } else {
-                    // Matrix to diagonal vector: (m, n) -> min(m,n)
-                    let n = s.rows().min(s.cols());
-                    Shape::vector(n)
+                    Shape::vector(shape.rows().min(shape.cols()))
                 }
             }
-        }
+        })
     }
 
     /// Get the unique ID if this is a variable.

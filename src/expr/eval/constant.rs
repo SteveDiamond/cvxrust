@@ -70,9 +70,10 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
     let corrected_matrix = if let Expr::QuadForm(x, p) = expr {
         let p = p.constant_value()?;
         let analysis = semidefinite::analyze(p)?;
+        let shape = x.try_shape().ok()?;
         if analysis.kind == Definiteness::Indefinite
-            || x.shape().cols() != 1
-            || x.shape().size() != analysis.matrix.nrows()
+            || shape.cols() != 1
+            || shape.rows() != analysis.matrix.nrows()
         {
             return None;
         }

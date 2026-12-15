@@ -109,18 +109,23 @@ impl Expr {
             Expr::Add(a, b) => {
                 let av = evaluate(a)?;
                 let bv = evaluate(b)?;
-                eval_add(av, &a.shape(), bv, &b.shape())
+                eval_add(av, &a.try_shape()?, bv, &b.try_shape()?)
             }
             Expr::Neg(a) => Ok(eval_neg(evaluate(a)?)),
             Expr::Mul(a, b) => {
                 let av = evaluate(a)?;
                 let bv = evaluate(b)?;
-                eval_mul(av, &a.shape(), bv, &b.shape())
+                eval_mul(av, &a.try_shape()?, bv, &b.try_shape()?)
             }
             Expr::Promote(a, shape) => eval_promote(evaluate(a)?, shape),
-            Expr::Sum(a, axis) => eval_sum(evaluate(a)?, *axis),
+            Expr::Sum(a, axis) => {
+                if axis.is_some() {
+                    self.try_shape()?;
+                }
+                eval_sum(evaluate(a)?, *axis)
+            }
             Expr::Reshape(a, shape) => eval_reshape(evaluate(a)?, shape),
-            Expr::Index(a, spec) => eval_index(evaluate(a)?, &a.shape(), spec),
+            Expr::Index(a, spec) => eval_index(evaluate(a)?, &a.try_shape()?, spec),
             Expr::VStack(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs.iter().map(|e| evaluate(e)).collect();
                 eval_vstack(arrs?)
@@ -134,7 +139,7 @@ impl Expr {
             Expr::MatMul(a, b) => {
                 let av = evaluate(a)?;
                 let bv = evaluate(b)?;
-                eval_matmul(av, &a.shape(), bv, &b.shape())
+                eval_matmul(av, &a.try_shape()?, bv, &b.try_shape()?)
             }
             Expr::Norm1(a) => Ok(Array::Scalar(eval_norm1(&evaluate(a)?))),
             Expr::Norm2(a) => Ok(Array::Scalar(eval_norm2(&evaluate(a)?))),
@@ -145,14 +150,14 @@ impl Expr {
             Expr::Maximum(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs
                     .iter()
-                    .map(|e| evaluate(e).map(|array| (array, e.shape())))
+                    .map(|e| Ok((evaluate(e)?, e.try_shape()?)))
                     .collect();
                 eval_maximum(arrs?)
             }
             Expr::Minimum(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs
                     .iter()
-                    .map(|e| evaluate(e).map(|array| (array, e.shape())))
+                    .map(|e| Ok((evaluate(e)?, e.try_shape()?)))
                     .collect();
                 eval_minimum(arrs?)
             }
@@ -177,7 +182,7 @@ impl Expr {
                 Ok(eval_elementwise(evaluate(a)?, move |x| x.powf(p)))
             }
             Expr::Cumsum(a, axis) => eval_cumsum(evaluate(a)?, *axis),
-            Expr::Diag(a) => eval_diag(evaluate(a)?, &a.shape()),
+            Expr::Diag(a) => eval_diag(evaluate(a)?, &a.try_shape()?),
         }
     }
 }

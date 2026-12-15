@@ -55,6 +55,30 @@ fn invalid_index_specs_fail_before_canonicalization() -> Result<()> {
 }
 
 #[test]
+fn index_validation_rejects_malformed_sources() {
+    let x = variable(3);
+    let bad_range = IndexSpec {
+        ranges: vec![Some((0, 3, 0))],
+        drop_axes: vec![false],
+    };
+    for source in [
+        matmul(&eye(2), &x),
+        Expr::Sum(Arc::new(x.clone()), Some(1)),
+        Expr::Index(Arc::new(x), bad_range),
+    ] {
+        let quadratic = Problem::minimize(quad_form(&source, &eye(2))).build();
+        assert!(!quadratic.is_dcp());
+        let indexed = Expr::Index(Arc::new(source), IndexSpec::all());
+        for objective in [sum(&indexed), indexed] {
+            assert!(matches!(
+                Problem::minimize(objective).solve(),
+                Err(CvxError::InvalidProblem(_))
+            ));
+        }
+    }
+}
+
+#[test]
 fn index_specs_preserve_all_entries_and_column_selections() -> Result<()> {
     let x = variable(3);
     let column = constant_vec(vec![1.0, 2.0, 3.0]);

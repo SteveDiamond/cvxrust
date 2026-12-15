@@ -208,7 +208,9 @@ impl Expr {
                 let Some(p) = p.constant_value() else {
                     return Curvature::Unknown;
                 };
-                let x_shape = x.shape();
+                let Ok(x_shape) = x.try_shape() else {
+                    return Curvature::Unknown;
+                };
                 let p_shape = p.shape();
                 if x_shape.ndim() > 2
                     || x_shape.cols() != 1

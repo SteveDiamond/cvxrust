@@ -694,6 +694,16 @@ fn test_eval_cumsum_matrix_axes() {
 }
 
 #[test]
+fn test_eval_rejects_invalid_sum_axis_before_indexing() {
+    let ctx = TestCtx(HashMap::new());
+    let sum = Expr::Sum(Arc::new(reshape(&ones(2), 2)), Some(1));
+    let indexed = Expr::Index(Arc::new(sum.clone()), crate::expr::IndexSpec::all());
+    for expr in [sum, indexed] {
+        assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+    }
+}
+
+#[test]
 fn test_eval_cumsum_rejects_invalid_direct_axis() {
     let (x, ctx) = make_var_vec(vec![1.0, 2.0, 3.0]);
     for input in [x, constant_vec(vec![1.0, 2.0, 3.0])] {
