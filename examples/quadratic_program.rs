@@ -37,9 +37,8 @@ fn main() -> Result<()> {
 
     println!("\nResults:");
     println!("  Status: {:?}", solution.status);
-    let (SolveStatus::Optimal, Some(objective)) = (solution.status, solution.value) else {
-        return Ok(());
-    };
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    let objective = solution.value.unwrap();
     println!("  Optimal value: {:.6}", objective);
 
     let x_vals = x.value(&solution)?;

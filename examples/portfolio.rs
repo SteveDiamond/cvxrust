@@ -52,10 +52,8 @@ fn main() -> Result<()> {
         .solve()?;
 
     // Results
-    let (SolveStatus::Optimal, Some(variance)) = (solution.status, solution.value) else {
-        println!("Status: {:?}", solution.status);
-        return Ok(());
-    };
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    let variance = solution.value.unwrap();
     println!("Optimal Portfolio:");
     let portfolio = x.value(&solution)?;
     let assets = ["A", "B", "C", "D"];
@@ -79,16 +77,16 @@ fn main() -> Result<()> {
 
     // Dual variables (shadow prices)
     println!("\nDual Variables (Shadow Prices):");
-    if let Some(dual_return) = solution.constraint_dual(0) {
-        // The dual of the return constraint tells us the marginal cost
-        // of increasing the return target (in terms of variance)
-        println!("  Return constraint dual: {:.4}", dual_return);
-        println!("  Interpretation: Increasing target return by 1% would");
-        println!(
-            "  increase portfolio variance by ~{:.4}",
-            dual_return.abs() * 0.01
-        );
-    }
+    let dual_return = solution
+        .constraint_dual(0)
+        .expect("missing return constraint dual");
+    // The dual gives the marginal cost of increasing the return target.
+    println!("  Return constraint dual: {:.4}", dual_return);
+    println!("  Interpretation: Increasing target return by 1% would");
+    println!(
+        "  increase portfolio variance by ~{:.4}",
+        dual_return.abs() * 0.01
+    );
 
     // Efficient frontier
     println!("\n--- Efficient Frontier ---\n");
@@ -104,14 +102,13 @@ fn main() -> Result<()> {
                 constraint!(y >= 0.0),
             ])
             .solve()?;
-        if let (SolveStatus::Optimal, Some(variance)) = (sol.status, sol.value) {
-            let std = variance.sqrt();
-            println!(
-                "  Return: {:.1}%  →  Risk: {:.2}%",
-                target * 100.0,
-                std * 100.0
-            );
-        }
+        assert_eq!(sol.status, SolveStatus::Optimal, "target return {target}");
+        let std = sol.value.unwrap().sqrt();
+        println!(
+            "  Return: {:.1}%  →  Risk: {:.2}%",
+            target * 100.0,
+            std * 100.0
+        );
     }
 
     println!("\nHigher returns require accepting higher risk!");

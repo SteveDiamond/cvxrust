@@ -92,16 +92,18 @@ impl Solution {
     ///
     /// ```
     /// use cvxrust::prelude::*;
+    /// # fn main() -> Result<()> {
     ///
     /// let x = variable(2);
     /// let solution = Problem::minimize(sum(&x))
-    ///     .subject_to([x.ge(constant(1.0))])
-    ///     .solve()
-    ///     .unwrap();
+    ///     .constraint(x.ge(1.0))
+    ///     .solve()?;
     ///
-    /// if let Some(duals) = solution.duals() {
-    ///     println!("Dual values: {:?}", duals);
-    /// }
+    /// assert_eq!(solution.status, SolveStatus::Optimal);
+    /// let duals = solution.duals().unwrap();
+    /// println!("Dual values: {duals:?}");
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn duals(&self) -> Option<&[f64]> {
         self.dual.as_deref()
@@ -121,18 +123,18 @@ impl Solution {
     ///
     /// ```
     /// use cvxrust::prelude::*;
+    /// # fn main() -> Result<()> {
     ///
     /// let x = variable(2);
     /// let solution = Problem::minimize(sum(&x))
-    ///     .subject_to([
-    ///         x.ge(constant(1.0)),  // Constraint 0
-    ///     ])
-    ///     .solve()
-    ///     .unwrap();
+    ///     .constraint(x.ge(1.0))
+    ///     .solve()?;
     ///
-    /// if let Some(dual_0) = solution.constraint_dual(0) {
-    ///     println!("Shadow price of first constraint: {}", dual_0);
-    /// }
+    /// assert_eq!(solution.status, SolveStatus::Optimal);
+    /// let dual_0 = solution.constraint_dual(0).unwrap();
+    /// println!("Shadow price of first constraint: {dual_0}");
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn constraint_dual(&self, idx: usize) -> Option<f64> {
         let dual = self.dual.as_ref()?;
@@ -162,15 +164,18 @@ impl std::ops::Index<&crate::expr::Expr> for Solution {
     ///
     /// ```
     /// use cvxrust::prelude::*;
+    /// # fn main() -> Result<()> {
     ///
     /// let x = variable(5);
     /// let solution = Problem::minimize(sum(&x))
-    ///     .subject_to([x.ge(1.0)])
-    ///     .solve()
-    ///     .unwrap();
+    ///     .constraint(x.ge(1.0))
+    ///     .solve()?;
     ///
+    /// assert_eq!(solution.status, SolveStatus::Optimal);
     /// let x_vals = &solution[&x];
     /// println!("x[0] = {}", x_vals[(0, 0)]);
+    /// # Ok(())
+    /// # }
     /// ```
     fn index(&self, var: &crate::expr::Expr) -> &nalgebra::DMatrix<f64> {
         let var_id = var.variable_id().expect("Expression is not a variable");

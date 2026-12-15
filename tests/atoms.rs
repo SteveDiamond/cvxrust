@@ -217,7 +217,7 @@ fn test_cumsum_basic() {
 }
 
 #[test]
-fn test_cumsum_optimization() {
+fn test_cumsum_optimization() -> Result<()> {
     // minimize sum(cumsum(x)) s.t. sum(x) = 6, x >= 0
     // To minimize cumulative sum, put weight at end: [0, 0, 6]
     // cumsum([0, 0, 6]) = [0, 0, 6], sum = 6
@@ -226,21 +226,19 @@ fn test_cumsum_optimization() {
 
     let solution = Problem::minimize(sum(&y))
         .subject_to([sum(&x).eq(constant(6.0)), x.ge(constant(0.0))])
-        .solve()
-        .expect("Should solve");
+        .solve()?;
 
     assert_eq!(solution.status, SolveStatus::Optimal);
     let val = solution.value.unwrap();
     assert!((val - 6.0).abs() < TOL, "Expected 6.0, got {}", val);
 
-    // Check that x is concentrated at the end
-    if let Some(Array::Dense(x_vals)) = solution.get_value(x.variable_id().unwrap()) {
-        // First elements should be near 0
-        assert!(x_vals[(0, 0)] < TOL);
-        assert!(x_vals[(1, 0)] < TOL);
-        // Last element should be near 6
-        assert!((x_vals[(2, 0)] - 6.0).abs() < TOL);
-    }
+    let Array::Dense(x_vals) = x.value(&solution)? else {
+        panic!("expected a dense vector");
+    };
+    assert!(x_vals[(0, 0)].abs() < TOL);
+    assert!(x_vals[(1, 0)].abs() < TOL);
+    assert!((x_vals[(2, 0)] - 6.0).abs() < TOL);
+    Ok(())
 }
 
 #[test]
@@ -306,9 +304,8 @@ fn test_dual_values_shadow_price() {
 
     assert_eq!(solution.status, SolveStatus::Optimal);
 
-    if let Some(duals) = solution.duals() {
-        println!("Dual values: {:?}", duals);
-    }
+    let shadow_price = solution.constraint_dual(0).expect("missing shadow price");
+    assert!((shadow_price - 1.0).abs() < TOL);
 }
 
 // DCP Verification Tests

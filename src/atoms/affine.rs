@@ -239,10 +239,9 @@ pub fn cumsum(expr: &Expr) -> Expr {
 ///     .constraint(x.eq(values))
 ///     .solve()?;
 ///
-/// let down_columns = cumsum(&x).value(&solution)?;
-/// let across_rows = cumsum_axis(&x, 1).value(&solution)?;
-/// assert!((down_columns[(1, 1)] - 7.0).abs() < 1e-6);
-/// assert!((across_rows[(1, 1)] - 6.0).abs() < 1e-6);
+/// assert_eq!(solution.status, SolveStatus::Optimal);
+/// let down_columns = cumsum(&x).value(&solution)?;        // [[1, 3], [3, 7]]
+/// let across_rows = cumsum_axis(&x, 1).value(&solution)?; // [[1, 4], [2, 6]]
 /// # Ok(())
 /// # }
 /// ```

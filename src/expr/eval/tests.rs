@@ -326,17 +326,23 @@ fn test_eval_matmul_rejects_incompatible_shapes() {
 }
 
 #[test]
-fn test_eval_diag_rejects_mismatched_operand_shape() {
-    let ctx = TestCtx(HashMap::new());
+fn test_eval_rejects_mismatched_compound_operand_shape() {
+    let (vector, ctx) = make_var_vec(vec![1.0, 2.0, 3.0]);
     // A flat index into a matrix yields one entry, but declares a row.
     let operand = Expr::Index(
         Arc::new(ones((2, 3))),
         crate::expr::IndexSpec::element(vec![0]),
     );
-    assert!(matches!(
-        diag(&operand).value(&ctx),
-        Err(CvxError::InvalidProblem(_))
-    ));
+    for expr in direct_elementwise(&operand, &constant(2.0))
+        .into_iter()
+        .chain([
+            diag(&operand),
+            matmul(&operand, &vector),
+            matmul(&vector, &operand),
+        ])
+    {
+        assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+    }
 }
 
 #[test]
@@ -990,6 +996,7 @@ fn test_eval_with_solution() -> Result<()> {
     let solution = Problem::minimize(x.clone())
         .subject_to([x.ge(3.0)])
         .solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
     // x ~= 3.0, so 2*x ~= 6.0
     let v = obj.value(&solution)?.as_scalar()?;
     assert!((v - 6.0).abs() < 1e-4);

@@ -42,10 +42,8 @@ fn main() -> Result<()> {
     let residual_ls = matmul(&a, &x_ls) - &b;
 
     let solution_ls = Problem::minimize(sum_squares(&residual_ls)).solve()?;
-    let (SolveStatus::Optimal, Some(value)) = (solution_ls.status, solution_ls.value) else {
-        println!("Status: {:?}", solution_ls.status);
-        return Ok(());
-    };
+    assert_eq!(solution_ls.status, SolveStatus::Optimal);
+    let value = solution_ls.value.unwrap();
 
     let x_ls_vals = x_ls.value(&solution_ls)?;
     println!("Coefficients:");
@@ -65,10 +63,8 @@ fn main() -> Result<()> {
     let objective = &loss + lambda * &penalty;
 
     let solution = Problem::minimize(objective).solve()?;
-    let (SolveStatus::Optimal, Some(value)) = (solution.status, solution.value) else {
-        println!("Status: {:?}", solution.status);
-        return Ok(());
-    };
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    let value = solution.value.unwrap();
 
     let x_vals = x.value(&solution)?;
     println!("Coefficients:");
@@ -94,10 +90,8 @@ fn main() -> Result<()> {
     let objective2 = sum_squares(&residual2) + constant(lambda2) * norm1(&x2);
 
     let solution2 = Problem::minimize(objective2).solve()?;
-    let (SolveStatus::Optimal, Some(value)) = (solution2.status, solution2.value) else {
-        println!("Status: {:?}", solution2.status);
-        return Ok(());
-    };
+    assert_eq!(solution2.status, SolveStatus::Optimal);
+    let value = solution2.value.unwrap();
 
     let x2_vals = x2.value(&solution2)?;
     println!("Coefficients:");

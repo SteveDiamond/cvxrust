@@ -27,11 +27,10 @@ SPDX-License-Identifier: Apache-2.0
 //!     .subject_to([sum(&x).eq(1.0), x.ge(0.0)])
 //!     .solve()?;
 //!
-//! if solution.status == SolveStatus::Optimal {
-//!     let point = x.value(&solution)?;
-//!     let total = sum(&x).value(&solution)?.as_scalar()?;
-//!     println!("x = {point:?}, sum(x) = {total}");
-//! }
+//! assert_eq!(solution.status, SolveStatus::Optimal);
+//! let point = x.value(&solution)?;
+//! let total = sum(&x).value(&solution)?.as_scalar()?;
+//! println!("x = {point:?}, sum(x) = {total}");
 //! # Ok(())
 //! # }
 //! ```

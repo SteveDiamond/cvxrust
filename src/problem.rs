@@ -140,6 +140,7 @@ impl Problem {
     ///     SolveStatus::Optimal => println!("Objective: {}", solution.value.unwrap()),
     ///     status => println!("Optimization outcome: {status:?}"),
     /// }
+    /// # assert_eq!(solution.status, SolveStatus::Optimal);
     /// # Ok(())
     /// # }
     /// ```
@@ -366,7 +367,7 @@ mod tests {
     use super::*;
     use crate::atoms::{log, norm2, sum};
     use crate::constraints::ConstraintExt;
-    use crate::expr::{Array, VariableData, constant, variable};
+    use crate::expr::{Array, VariableData, constant, constant_vec, variable};
     use crate::solver::SolveStatus;
 
     fn solution_fixture(status: SolveStatus, value: Option<f64>) -> Solution {
@@ -505,6 +506,25 @@ mod tests {
                 Err(CvxError::InvalidProblem(_))
             ));
         }
+    }
+
+    #[test]
+    fn test_finish_solution_rejects_non_scalar_objective_value() -> Result<()> {
+        let objective = Objective::Minimize(constant_vec(vec![1.0, 2.0]));
+        for status in [
+            SolveStatus::Optimal,
+            SolveStatus::OptimalInaccurate,
+            SolveStatus::MaxIterations,
+            SolveStatus::MaxTime,
+        ] {
+            let solution = solution_fixture(status, Some(99.0));
+            assert_eq!(objective.expr().value(&solution)?.size(), 2);
+            assert!(matches!(
+                finish_solution(solution, &objective),
+                Err(CvxError::InvalidProblem(_))
+            ));
+        }
+        Ok(())
     }
 
     #[test]

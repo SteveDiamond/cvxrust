@@ -43,11 +43,9 @@ fn main() -> Result<()> {
         ])
         .solve()?;
 
-    println!("Status: {:?}", solution.status);
-    if let (SolveStatus::Optimal, Some(objective)) = (solution.status, solution.value) {
-        println!("Optimal value: {objective}");
-        println!("x = {:?}", x.value(&solution)?);
-    }
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    println!("Optimal value: {}", solution.value.unwrap());
+    println!("x = {:?}", x.value(&solution)?);
     Ok(())
 }
 ```
@@ -172,12 +170,11 @@ let solution = Problem::minimize(sum(&x))
     .constraint(x.eq(constant_vec(vec![3.0, 4.0])))
     .solve()?;
 
-if solution.status == SolveStatus::Optimal {
-    let objective = solution.value;
-    let point = x.value(&solution)?;
-    let length = norm2(&x).value(&solution)?.as_scalar()?;
-    let dual_0 = solution.constraint_dual(0);
-}
+assert_eq!(solution.status, SolveStatus::Optimal);
+let objective = solution.value.unwrap();
+let point = x.value(&solution)?;
+let length = norm2(&x).value(&solution)?.as_scalar()?;
+let dual_0 = solution.constraint_dual(0).unwrap();
 ```
 
 The `solution.value` field holds the reported objective as an `Option<f64>`.

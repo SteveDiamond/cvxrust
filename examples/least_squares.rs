@@ -31,9 +31,8 @@ fn main() -> Result<()> {
 
     println!("\nUnconstrained Results:");
     println!("  Status: {:?}", solution.status);
-    let (SolveStatus::Optimal, Some(objective)) = (solution.status, solution.value) else {
-        return Ok(());
-    };
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    let objective = solution.value.unwrap();
     println!("  Optimal value: {:.6}", objective);
 
     let w_vals = w.value(&solution)?;
@@ -63,9 +62,8 @@ fn main() -> Result<()> {
 
     println!("Constrained Results:");
     println!("  Status: {:?}", solution2.status);
-    let (SolveStatus::Optimal, Some(objective2)) = (solution2.status, solution2.value) else {
-        return Ok(());
-    };
+    assert_eq!(solution2.status, SolveStatus::Optimal);
+    let objective2 = solution2.value.unwrap();
     println!("  Optimal value: {:.6}", objective2);
 
     let w2_vals = w2.value(&solution2)?;

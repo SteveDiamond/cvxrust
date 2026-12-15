@@ -22,6 +22,7 @@ fn test_value_scalar_variable() -> Result<()> {
     let sol = Problem::minimize(x.clone())
         .subject_to([x.ge(2.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let value = x.value(&sol)?;
     assert!(matches!(value, Array::Scalar(_)));
@@ -33,6 +34,7 @@ fn test_value_scalar_variable() -> Result<()> {
 fn test_value_vector_variable_indexing() -> Result<()> {
     let x = variable(3);
     let sol = Problem::minimize(sum(&x)).subject_to([x.ge(1.0)]).solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let vals = x.value(&sol)?;
     assert!(matches!(
@@ -94,6 +96,7 @@ fn test_value_affine_scale_and_shift() -> Result<()> {
     let sol = Problem::minimize(x.clone())
         .subject_to([x.ge(3.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let v = expr.value(&sol)?.as_scalar()?;
     assert!(approx(v, 7.0), "expected 7.0, got {v}");
@@ -107,6 +110,7 @@ fn test_value_promote_public_atom() -> Result<()> {
     let sol = Problem::minimize(x.clone())
         .subject_to([x.eq(3.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let vals = promoted.value(&sol)?;
     assert!(approx(vals[(0, 0)], 3.0));
@@ -125,6 +129,7 @@ fn test_value_broadcasted_row_and_column_affine_expressions() -> Result<()> {
     let sol = Problem::minimize(x.clone())
         .subject_to([x.eq(0.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let row_sum = (&matrix + &row).value(&sol)?;
     assert!(approx(row_sum[(0, 0)], 11.0));
@@ -152,6 +157,7 @@ fn test_value_matmul_residual() -> Result<()> {
     let sol = Problem::minimize(sum_squares(&residual))
         .subject_to([x.ge(0.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let r = residual.value(&sol)?;
     assert!(approx(r[(0, 0)], 0.0));
@@ -164,9 +170,26 @@ fn test_value_sum_of_vector() -> Result<()> {
     // minimize sum(x)  s.t.  x >= 2  =>  x^* = [2,2,2], sum = 6
     let x = variable(3);
     let sol = Problem::minimize(sum(&x)).subject_to([x.ge(2.0)]).solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let s = sum(&x).value(&sol)?.as_scalar()?;
     assert!(approx(s, 6.0), "expected 6.0, got {s}");
+    Ok(())
+}
+
+#[test]
+fn test_value_minimum_norm_on_simplex() -> Result<()> {
+    let x = variable(5);
+    let sol = Problem::minimize(norm2(&x))
+        .subject_to([sum(&x).eq(1.0), x.ge(0.0)])
+        .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
+
+    let point = x.value(&sol)?;
+    for i in 0..5 {
+        assert!(approx(point[(i, 0)], 0.2));
+    }
+    assert!(approx(sum(&x).value(&sol)?.as_scalar()?, 1.0));
     Ok(())
 }
 
@@ -180,6 +203,7 @@ fn test_value_norm2_matches_objective() -> Result<()> {
     let sol = Problem::minimize(obj.clone())
         .subject_to([x.ge(1.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let reported = sol.value.unwrap();
     let via_eval = obj.value(&sol)?.as_scalar()?;
@@ -199,6 +223,7 @@ fn test_value_norm1() -> Result<()> {
     let sol = Problem::minimize(obj.clone())
         .subject_to([x.ge(1.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let v = obj.value(&sol)?.as_scalar()?;
     assert!(approx(v, 3.0), "expected 3.0, got {v}");
@@ -213,6 +238,7 @@ fn test_value_norm_inf() -> Result<()> {
     let sol = Problem::minimize(obj.clone())
         .subject_to([x.ge(constant_vec(vec![1.0, 2.0]))])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let v = obj.value(&sol)?.as_scalar()?;
     assert!(approx(v, 2.0), "expected 2.0, got {v}");
@@ -227,6 +253,7 @@ fn test_value_sum_squares_matches_objective() -> Result<()> {
     let sol = Problem::minimize(obj.clone())
         .subject_to([x.ge(2.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let reported = sol.value.unwrap();
     let via_eval = obj.value(&sol)?.as_scalar()?;
@@ -245,6 +272,7 @@ fn test_value_abs() -> Result<()> {
     let sol = Problem::minimize(x.clone())
         .subject_to([x.ge(-5.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let v = abs(&x).value(&sol)?.as_scalar()?;
     assert!(approx(v, 5.0), "expected 5.0, got {v}");
@@ -258,6 +286,8 @@ fn test_value_propagates_missing_variable() -> Result<()> {
     let x = variable(());
     let y = variable(());
     let sol = Problem::minimize(x.clone()).constraint(x.ge(1.0)).solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
+    assert!(approx(x.value(&sol)?.as_scalar()?, 1.0));
 
     for expr in [&x + &y, y] {
         assert!(matches!(expr.value(&sol), Err(CvxError::InvalidProblem(_))));
@@ -272,10 +302,14 @@ fn test_value_uses_the_supplied_solution() -> Result<()> {
     let first = Problem::minimize(sum(&x))
         .constraint(x.eq(constant_vec(vec![3.0, 4.0])))
         .solve()?;
+    assert_eq!(first.status, SolveStatus::Optimal);
     let second = Problem::minimize(sum(&x))
         .constraint(x.eq(constant_vec(vec![5.0, 12.0])))
         .solve()?;
+    assert_eq!(second.status, SolveStatus::Optimal);
 
+    assert!(approx(x.value(&first)?[(0, 0)], 3.0));
+    assert!(approx(x.value(&second)?[(0, 0)], 5.0));
     assert!(approx(length.value(&first)?.as_scalar()?, 5.0));
     assert!(approx(length.value(&second)?.as_scalar()?, 13.0));
     Ok(())
@@ -284,6 +318,7 @@ fn test_value_uses_the_supplied_solution() -> Result<()> {
 #[test]
 fn test_value_constant_without_variable_assignments() -> Result<()> {
     let sol = Problem::minimize(constant(1.0)).solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
     let c = constant(42.0);
     assert!(approx(c.value(&sol)?.as_scalar()?, 42.0));
     Ok(())
@@ -303,6 +338,7 @@ fn test_value_expression_with_two_variables() -> Result<()> {
     let sol = Problem::minimize(obj)
         .subject_to([x.ge(1.0), y.ge(2.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let v = diff.value(&sol)?.as_scalar()?;
     assert!(approx(v, -1.0), "expected -1.0, got {v}");
@@ -317,6 +353,7 @@ fn test_parity_scalar_variable() -> Result<()> {
     let sol = Problem::minimize(x.clone())
         .subject_to([x.ge(5.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let stored = sol.get_value(x.variable_id().unwrap()).unwrap();
     let evaluated = x.value(&sol)?.as_scalar()?;
@@ -331,6 +368,7 @@ fn test_parity_vector_variable_all_elements() -> Result<()> {
     let sol = Problem::minimize(sum(&x))
         .subject_to([x.ge(constant_vec(vec![1.0, 2.0, 3.0, 4.0]))])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let stored = &sol[&x];
     let evaluated = x.value(&sol)?;
@@ -339,6 +377,7 @@ fn test_parity_vector_variable_all_elements() -> Result<()> {
             approx(stored[(i, 0)], evaluated[(i, 0)]),
             "mismatch at row {i}"
         );
+        assert!(approx(evaluated[(i, 0)], (i + 1) as f64));
     }
     Ok(())
 }
@@ -349,6 +388,7 @@ fn test_parity_large_vector_variable() -> Result<()> {
     let sol = Problem::minimize(sum(&x))
         .subject_to([x.ge(constant_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0]))])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let stored = &sol[&x];
     let evaluated = x.value(&sol)?;
@@ -368,15 +408,17 @@ fn test_parity_large_vector_variable() -> Result<()> {
 // Reported and evaluated objectives
 
 #[test]
-fn test_value_objective_matches_solution_value() -> Result<()> {
+fn test_value_maximization_objective_matches_solution_value() -> Result<()> {
     let x = variable(2);
-    let obj = norm2(&x);
-    let sol = Problem::minimize(obj.clone())
+    let obj = constant(7.0) - norm2(&x);
+    let sol = Problem::maximize(obj.clone())
         .subject_to([x.ge(1.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let via_sol = sol.value.unwrap();
     let via_expr = obj.value(&sol)?.as_scalar()?;
+    assert!(approx(via_sol, 7.0 - 2f64.sqrt()));
     assert!(
         approx(via_sol, via_expr),
         "reported={via_sol}, evaluated={via_expr}"
@@ -392,6 +434,7 @@ fn test_value_lp_objective_matches_solution_value() -> Result<()> {
     let sol = Problem::minimize(obj.clone())
         .subject_to([x.ge(1.0)])
         .solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
 
     let via_sol = sol.value.unwrap();
     let via_expr = obj.value(&sol)?.as_scalar()?;

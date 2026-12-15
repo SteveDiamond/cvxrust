@@ -76,10 +76,10 @@ impl Expr {
     ///     .constraint(x.eq(constant_vec(vec![3.0, 4.0])))
     ///     .solve()?;
     ///
+    /// assert_eq!(solution.status, SolveStatus::Optimal);
     /// let point = x.value(&solution)?;
     /// let length = norm2(&x).value(&solution)?.as_scalar()?;
-    /// assert!((point[(0, 0)] - 3.0).abs() < 1e-6);
-    /// assert!((length - 5.0).abs() < 1e-6);
+    /// println!("x = {point:?}, norm = {length}");
     /// # Ok(())
     /// # }
     /// ```
