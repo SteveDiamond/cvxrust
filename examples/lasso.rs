@@ -18,19 +18,24 @@ use cvxrust::prelude::*;
 fn main() -> Result<()> {
     println!("=== LASSO Regression ===\n");
 
-    // Sparse regression problem: only 3 out of 10 coefficients are important
+    // Each line contains one feature column across the six samples.
     #[rustfmt::skip]
     let a = constant_matrix(vec![
-        1.0, 0.5, 0.2, 0.8, 0.1, 0.3, 0.4, 0.6, 0.2, 0.1,
-        0.8, 0.3, 0.1, 0.9, 0.2, 0.4, 0.3, 0.7, 0.1, 0.2,
-        0.6, 0.4, 0.3, 0.7, 0.3, 0.2, 0.5, 0.5, 0.3, 0.3,
-        0.9, 0.2, 0.4, 0.6, 0.1, 0.5, 0.2, 0.8, 0.4, 0.1,
-        0.7, 0.6, 0.2, 0.5, 0.4, 0.1, 0.6, 0.4, 0.2, 0.4,
-        0.5, 0.1, 0.5, 0.4, 0.2, 0.6, 0.1, 0.9, 0.1, 0.2,
+        1.0, 0.8, 0.6, 0.9, 0.7, 0.5,
+        0.5, 0.3, 0.4, 0.2, 0.6, 0.1,
+        0.2, 0.1, 0.3, 0.4, 0.2, 0.5,
+        0.8, 0.9, 0.7, 0.6, 0.5, 0.4,
+        0.1, 0.2, 0.3, 0.1, 0.4, 0.2,
+        0.3, 0.4, 0.2, 0.5, 0.1, 0.6,
+        0.4, 0.3, 0.5, 0.2, 0.6, 0.1,
+        0.6, 0.7, 0.5, 0.8, 0.4, 0.9,
+        0.2, 0.1, 0.3, 0.4, 0.2, 0.1,
+        0.1, 0.2, 0.3, 0.1, 0.4, 0.2,
     ], 6, 10);
 
-    // True model: y = 3*x_1 + 2*x_4 + 1*x_8 (sparse!)
-    let b = constant_vec(vec![4.6, 4.9, 3.7, 4.7, 3.5, 3.2]);
+    // Generate the observations from three nonzero coefficients.
+    let x_true = constant_vec(vec![3.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let b = matmul(&a, &x_true);
 
     println!("Problem: Recover sparse coefficients (6 samples, 10 features)");
     println!("True model: y = 3*x1 + 2*x4 + 1*x8\n");
