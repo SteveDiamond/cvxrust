@@ -31,19 +31,22 @@ cvxrust = "0.1"
 ```rust
 use cvxrust::prelude::*;
 
-// Minimize ||x||_2 subject to sum(x) = 1, x >= 0
-let x = variable(5);
+fn main() -> Result<()> {
+    // Minimize ||x||_2 subject to sum(x) = 1, x >= 0
+    let x = variable(5);
 
-let solution = Problem::minimize(norm2(&x))
-    .subject_to([
-        constraint!((sum(&x)) == 1.0),
-        constraint!(x >= 0.0),
-    ])
-    .solve()?;
+    let solution = Problem::minimize(norm2(&x))
+        .subject_to([
+            constraint!((sum(&x)) == 1.0),
+            constraint!(x >= 0.0),
+        ])
+        .solve()?;
 
-assert_eq!(solution.status, SolveStatus::Optimal);
-println!("Optimal value: {}", solution.value.unwrap());
-println!("x = {:?}", x.value(&solution)?);
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    println!("Optimal value: {}", solution.value.unwrap());
+    println!("x = {:?}", x.value(&solution)?);
+    Ok(())
+}
 ```
 
 ## Building and Testing
