@@ -45,6 +45,28 @@ fn single_operand_stacks_preserve_the_column_axis() -> Result<()> {
 }
 
 #[test]
+fn scalar_addition_preserves_singleton_matrix_axes() -> Result<()> {
+    let x = variable(1);
+    for column in [hstack(vec![x.clone()]), vstack(vec![x.clone()])] {
+        for matrix in [constant(1.0) - &column, -&column + constant(1.0)] {
+            assert_eq!(matrix.shape(), Shape::matrix(1, 1));
+            for (objective, expected) in [
+                (sum_axis(&transpose(&matrix), 1), 0.75),
+                (sum(&cvxrust::atoms::slice(&matrix, 1, 1)), 0.0),
+            ] {
+                let solution = Problem::minimize(objective.clone())
+                    .constraint(x.eq(0.25))
+                    .solve()?;
+                assert_eq!(solution.status, SolveStatus::Optimal);
+                assert!((solution.value.unwrap() - expected).abs() < TOL);
+                assert!((objective.value(&solution)?.as_scalar()? - expected).abs() < TOL);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn incompatible_stack_operands_return_errors() -> Result<()> {
     let context = Problem::minimize(constant(0.0)).solve()?;
     assert_eq!(context.status, SolveStatus::Optimal);
