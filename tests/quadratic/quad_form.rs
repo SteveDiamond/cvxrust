@@ -252,8 +252,43 @@ fn quad_form_preserves_declared_variable_domains() -> Result<()> {
 }
 
 #[test]
-fn quad_form_rejects_indefinite_and_nonsymmetric_matrices() {
+fn quad_form_accepts_column_matrices() {
+    let x = variable((2, 1));
+    let values = constant_vec(vec![3.0, 4.0]);
+    let p = eye(2);
+    solve(
+        Problem::minimize(quad_form(&x, &p))
+            .constraint(x.eq(values.clone()))
+            .build(),
+        25.0,
+    );
+    solve(Problem::minimize(quad_form(&values, &p)).build(), 25.0);
+}
+
+#[test]
+fn quad_form_rejects_mismatched_dimensions() {
+    let p = eye(2);
+    for shape in [(2, 0), (1, 2), (2, 2), (3, 1)] {
+        for x in [variable(shape), ones(shape)] {
+            let q = quad_form(&x, &p);
+            for problem in [
+                Problem::minimize(q.clone()).build(),
+                Problem::minimize(constant(0.0))
+                    .constraint(q.le(1.0))
+                    .build(),
+            ] {
+                assert!(matches!(problem.solve(), Err(CvxError::NotDcp(_))));
+                assert!(!problem.is_dcp());
+            }
+        }
+    }
+}
+
+#[test]
+fn quad_form_rejects_invalid_matrices() {
     for p in [
+        variable((2, 2)),
+        ones((2, 3)),
         constant_matrix(vec![1.0, 0.0, 0.0, -1.0], 2, 2),
         constant_matrix(vec![1.0, 0.0, 2.0, 1.0], 2, 2),
     ] {

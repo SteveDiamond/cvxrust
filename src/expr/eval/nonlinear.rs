@@ -100,14 +100,16 @@ pub(super) fn eval_minimum(arrays: Vec<(Array, Shape)>) -> crate::Result<Array> 
 }
 
 pub(super) fn eval_quad_form(x: Array, p: Array) -> crate::Result<Array> {
-    let xm = arr_to_dense(x);
-    let pm = arr_to_dense(p);
-    if pm.nrows() != pm.ncols() || xm.nrows() != pm.nrows() {
+    let x_shape = x.shape();
+    let p_shape = p.shape();
+    if x_shape.cols() != 1 || p_shape.rows() != p_shape.cols() || x_shape.rows() != p_shape.rows() {
         return Err(crate::CvxError::InvalidProblem(
             "Shape mismatch in quad_form".into(),
         ));
     }
     // x^T P x
+    let xm = arr_to_dense(x);
+    let pm = arr_to_dense(p);
     let result = (xm.transpose() * &pm * &xm)[(0, 0)];
     Ok(Array::Scalar(result))
 }

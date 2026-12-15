@@ -205,11 +205,19 @@ impl Expr {
                 if !x.curvature().is_affine() {
                     return Curvature::Unknown;
                 }
-                match p
-                    .constant_value()
-                    .and_then(semidefinite::analyze)
-                    .map(|a| a.kind)
+                let Some(p) = p.constant_value() else {
+                    return Curvature::Unknown;
+                };
+                let x_shape = x.shape();
+                let p_shape = p.shape();
+                if x_shape.ndim() > 2
+                    || x_shape.cols() != 1
+                    || x_shape.rows() != p_shape.rows()
+                    || p_shape.rows() != p_shape.cols()
                 {
+                    return Curvature::Unknown;
+                }
+                match semidefinite::analyze(p).map(|a| a.kind) {
                     Some(Definiteness::Zero) => Curvature::Constant,
                     Some(Definiteness::Psd) => Curvature::Convex,
                     Some(Definiteness::Nsd) => Curvature::Concave,

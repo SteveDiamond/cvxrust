@@ -199,6 +199,26 @@ fn test_value_minimum_norm_on_simplex() -> Result<()> {
 // nonlinear atoms
 
 #[test]
+fn test_value_quad_form_requires_a_single_column() -> Result<()> {
+    let sol = Problem::minimize(constant(0.0)).solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
+
+    let p = eye(2);
+    for columns in [0, 2] {
+        let x = DMatrix::from_element(2, columns, 1.0);
+        for input in [constant_sparse(dense_to_csc(&x)), constant_dmatrix(x)] {
+            assert!(matches!(
+                quad_form(&input, &p).value(&sol),
+                Err(CvxError::InvalidProblem(_))
+            ));
+        }
+    }
+    let x = constant_vec(vec![3.0, 4.0]);
+    assert!(approx(quad_form(&x, &p).value(&sol)?.as_scalar()?, 25.0));
+    Ok(())
+}
+
+#[test]
 fn test_value_norm2_matches_objective() -> Result<()> {
     // minimize norm2(x)  s.t.  x >= 1  =>  x^* = [1,1], norm2 = sqrt(2)
     let x = variable(2);
