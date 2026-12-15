@@ -96,6 +96,23 @@ fn exact_vector_norms_preserve_the_square_root_domain() {
 }
 
 #[test]
+fn quadratic_ratios_with_a_unit_numerator_stay_finite() -> Result<()> {
+    let denominator = f64::MIN_POSITIVE;
+    for (count, entry) in [(1, 1.0), (4, 0.5), (16, 0.25), (64, 0.125)] {
+        let x = constant_vec(vec![entry; count]);
+        let quotient = quad_over_lin(&x, &constant(denominator));
+        let problem = Problem::minimize(denominator * &quotient).build();
+        let solution = assert_constant_solution(&problem, 1.0);
+        approx::assert_relative_eq!(
+            quotient.value(&solution)?.as_scalar()?,
+            denominator.recip(),
+            max_relative = 1e-14
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn squared_norms_preserve_finite_objectives_at_extreme_scales() -> Result<()> {
     let a = (f64::MAX / 2.0).sqrt();
     let x = constant_vec(vec![a, a]);
@@ -109,6 +126,11 @@ fn squared_norms_preserve_finite_objectives_at_extreme_scales() -> Result<()> {
         (x, f64::MAX, 1.0),
         (constant(-f64::MAX), f64::MAX, f64::MAX),
         (constant(0.5), f64::MAX, 0.25 / f64::MAX),
+        (
+            constant_vec(vec![0.75; 4]),
+            f64::MIN_POSITIVE,
+            2.25 / f64::MIN_POSITIVE,
+        ),
         (constant_vec(vec![1e-200; 2]), 1e-200, 2e-200),
         (constant_vec(vec![1e200; 2]), 1e200, 2e200),
     ] {

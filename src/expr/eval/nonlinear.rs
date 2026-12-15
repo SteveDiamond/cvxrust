@@ -151,13 +151,13 @@ pub(super) fn eval_quad_over_lin(x: Array, y: Array) -> crate::Result<Array> {
         crate::CvxError::InvalidProblem("quad_over_lin: denominator must be scalar".into())
     })?;
     let (sum, scale) = scaled_squares(&x);
-    // Divide before restoring both factors unless scaling a large finite
-    // denominator overflows. In that case the unscaled squares are small.
-    let denominator = y_val / scale;
-    let quotient = if denominator.is_infinite() && y_val.is_finite() {
-        sum * scale * scale / y_val
+    // Divide directly whenever the numerator is representable normally.
+    // Otherwise distribute the scale to avoid overflow or underflow.
+    let numerator = sum * scale * scale;
+    let quotient = if numerator.is_normal() {
+        numerator / y_val
     } else {
-        (sum / denominator) * scale
+        (sum / (y_val / scale)) * scale
     };
     Ok(Array::Scalar(quotient))
 }
