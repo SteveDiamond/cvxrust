@@ -14,6 +14,8 @@ fn assert_cumsum_constraint_values(
     solution: &Solution,
     expected: &[f64],
 ) {
+    const CUMSUM_TOL: f64 = 1e-6;
+
     assert_eq!(solution.status, SolveStatus::Optimal);
     assert_eq!(cumulative.shape(), output.shape());
     let evaluated = cumulative.value(solution).unwrap();
@@ -22,11 +24,15 @@ fn assert_cumsum_constraint_values(
     for (index, &expected) in expected.iter().enumerate() {
         let position = (index % rows, index / rows);
         assert!(
-            (solved[position] - expected).abs() < TOL,
+            (solved[position] - expected).abs() < CUMSUM_TOL,
             "entry {position:?}: expected {expected}, got {}",
             solved[position]
         );
-        assert!((evaluated[position] - expected).abs() < TOL);
+        assert!(
+            (evaluated[position] - expected).abs() < CUMSUM_TOL,
+            "evaluated entry {position:?}: expected {expected}, got {}",
+            evaluated[position]
+        );
     }
 }
 
