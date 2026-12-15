@@ -42,13 +42,17 @@ fn main() -> Result<()> {
     let residual_ls = matmul(&a, &x_ls) - &b;
 
     let solution_ls = Problem::minimize(sum_squares(&residual_ls)).solve()?;
+    let (SolveStatus::Optimal, Some(value)) = (solution_ls.status, solution_ls.value) else {
+        println!("Status: {:?}", solution_ls.status);
+        return Ok(());
+    };
 
     let x_ls_vals = x_ls.value(&solution_ls)?;
     println!("Coefficients:");
     for i in 0..10 {
         println!("  x{}: {:.6}", i + 1, x_ls_vals[(i, 0)]);
     }
-    println!("  Objective: {:.6}", solution_ls.value.unwrap());
+    println!("  Objective: {:.6}", value);
 
     // LASSO with moderate regularization
     println!("\n--- LASSO (lambda = 0.5) ---\n");
@@ -56,9 +60,15 @@ fn main() -> Result<()> {
     let lambda = 0.5;
     let x = variable(10);
     let residual = matmul(&a, &x) - &b;
-    let objective = sum_squares(&residual) + constant(lambda) * norm1(&x);
+    let loss = sum_squares(&residual);
+    let penalty = norm1(&x);
+    let objective = &loss + lambda * &penalty;
 
     let solution = Problem::minimize(objective).solve()?;
+    let (SolveStatus::Optimal, Some(value)) = (solution.status, solution.value) else {
+        println!("Status: {:?}", solution.status);
+        return Ok(());
+    };
 
     let x_vals = x.value(&solution)?;
     println!("Coefficients:");
@@ -67,11 +77,11 @@ fn main() -> Result<()> {
         let marker = if val.abs() > 0.1 { " <--" } else { "" };
         println!("  x{}: {:.6}{}", i + 1, val, marker);
     }
-    println!("  Objective: {:.6}", solution.value.unwrap());
+    println!("  Objective: {:.6}", value);
 
-    // Expression values: inspect individual terms
-    let fit_err = sum_squares(&residual).value(&solution)?.as_scalar()?;
-    let l1_pen = norm1(&x).value(&solution)?.as_scalar()?;
+    // Evaluate the two terms in the objective.
+    let fit_err = loss.value(&solution)?.as_scalar()?;
+    let l1_pen = penalty.value(&solution)?.as_scalar()?;
     println!("  Fit error (expression eval):   {:.6}", fit_err);
     println!("  L1 penalty (expression eval):  {:.6}", l1_pen);
 
@@ -84,6 +94,10 @@ fn main() -> Result<()> {
     let objective2 = sum_squares(&residual2) + constant(lambda2) * norm1(&x2);
 
     let solution2 = Problem::minimize(objective2).solve()?;
+    let (SolveStatus::Optimal, Some(value)) = (solution2.status, solution2.value) else {
+        println!("Status: {:?}", solution2.status);
+        return Ok(());
+    };
 
     let x2_vals = x2.value(&solution2)?;
     println!("Coefficients:");
@@ -92,7 +106,7 @@ fn main() -> Result<()> {
         let marker = if val.abs() > 0.1 { " <--" } else { "" };
         println!("  x{}: {:.6}{}", i + 1, val, marker);
     }
-    println!("  Objective: {:.6}", solution2.value.unwrap());
+    println!("  Objective: {:.6}", value);
     println!("\nConclusion: LASSO identifies the sparse structure!");
     Ok(())
 }

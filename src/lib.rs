@@ -13,21 +13,27 @@ SPDX-License-Identifier: Apache-2.0
 //!
 //! ## Quick Start
 //!
-//! ```ignore
+//! Use [`Expr::value`](expr::Expr::value) to evaluate a variable or a compound
+//! expression at a solution. [`Array::as_scalar`](expr::Array::as_scalar) extracts
+//! the number from a result with exactly one entry.
+//!
+//! ```
 //! use cvxrust::prelude::*;
+//! # fn main() -> Result<()> {
 //!
-//! // Create variables
+//! // Minimize ||x||_2 subject to sum(x) = 1, x >= 0.
 //! let x = variable(5);
-//!
-//! // Build and solve a least-squares problem
-//! let a = constant_dmatrix(/* your matrix */);
-//! let b = constant_vec(/* your vector */);
-//!
-//! let solution = Problem::minimize(sum_squares(&(matmul(&a, &x) - &b)))
-//!     .subject_to([x.ge(constant(0.0))])
+//! let solution = Problem::minimize(norm2(&x))
+//!     .subject_to([sum(&x).eq(1.0), x.ge(0.0)])
 //!     .solve()?;
 //!
-//! println!("Optimal value: {}", solution.value.unwrap());
+//! if solution.status == SolveStatus::Optimal {
+//!     let point = x.value(&solution)?;
+//!     let total = sum(&x).value(&solution)?.as_scalar()?;
+//!     println!("x = {point:?}, sum(x) = {total}");
+//! }
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! ## DCP Rules

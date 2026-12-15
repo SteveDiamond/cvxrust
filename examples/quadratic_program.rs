@@ -37,12 +37,15 @@ fn main() -> Result<()> {
 
     println!("\nResults:");
     println!("  Status: {:?}", solution.status);
-    println!("  Optimal value: {:.6}", solution.value.unwrap());
+    let (SolveStatus::Optimal, Some(objective)) = (solution.status, solution.value) else {
+        return Ok(());
+    };
+    println!("  Optimal value: {:.6}", objective);
 
     let x_vals = x.value(&solution)?;
     println!("  x1 = {:.6}", x_vals[(0, 0)]);
     println!("  x2 = {:.6}", x_vals[(1, 0)]);
     println!("  Sum: {:.6}", x_vals[(0, 0)] + x_vals[(1, 0)]);
-    println!("  Distance: {:.6}", solution.value.unwrap().sqrt());
+    println!("  Distance: {:.6}", objective.sqrt());
     Ok(())
 }

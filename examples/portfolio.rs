@@ -52,6 +52,10 @@ fn main() -> Result<()> {
         .solve()?;
 
     // Results
+    let (SolveStatus::Optimal, Some(variance)) = (solution.status, solution.value) else {
+        println!("Status: {:?}", solution.status);
+        return Ok(());
+    };
     println!("Optimal Portfolio:");
     let portfolio = x.value(&solution)?;
     let assets = ["A", "B", "C", "D"];
@@ -60,14 +64,13 @@ fn main() -> Result<()> {
         println!("  Asset {}: {:.2}%", assets[i], portfolio[(i, 0)] * 100.0);
     }
 
-    // Expression values: evaluate return and risk directly
+    // Evaluate the return at the optimal portfolio.
     let actual_return = dot(&mu, &x).value(&solution)?.as_scalar()?;
     println!(
         "  Actual return (expression eval): {:.2}%",
         actual_return * 100.0
     );
 
-    let variance = solution.value.unwrap();
     let std_dev = variance.sqrt();
     println!("\nPortfolio Statistics:");
     println!("  Expected return: 9.00%");
@@ -94,15 +97,15 @@ fn main() -> Result<()> {
         let y = variable(4);
         let risk_y = quad_form(&y, &sigma);
 
-        if let Ok(sol) = Problem::minimize(risk_y)
+        let sol = Problem::minimize(risk_y)
             .subject_to([
                 constraint!((dot(&mu, &y)) >= target),
                 constraint!((sum(&y)) == 1.0),
                 constraint!(y >= 0.0),
             ])
-            .solve()
-        {
-            let std = sol.value.unwrap().sqrt();
+            .solve()?;
+        if let (SolveStatus::Optimal, Some(variance)) = (sol.status, sol.value) {
+            let std = variance.sqrt();
             println!(
                 "  Return: {:.1}%  →  Risk: {:.2}%",
                 target * 100.0,

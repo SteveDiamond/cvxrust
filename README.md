@@ -19,11 +19,13 @@ cvxrust provides a domain-specific language for specifying convex optimization p
 
 ## Installation
 
-Add to your `Cargo.toml`:
+For the [published release](https://docs.rs/cvxrust/0.1.0/cvxrust/), add
+`cvxrust = "0.1"` to your dependencies. The examples below use the development
+API. To try them with a local checkout, add its path to your `Cargo.toml`.
 
 ```toml
 [dependencies]
-cvxrust = "0.1"
+cvxrust = { path = "../cvxrust" }
 ```
 
 ## Quick Start
@@ -31,19 +33,23 @@ cvxrust = "0.1"
 ```rust
 use cvxrust::prelude::*;
 
-// Minimize ||x||_2 subject to sum(x) = 1, x >= 0
-let x = variable(5);
+fn main() -> Result<()> {
+    // Minimize ||x||_2 subject to sum(x) = 1, x >= 0.
+    let x = variable(5);
+    let solution = Problem::minimize(norm2(&x))
+        .subject_to([
+            constraint!((sum(&x)) == 1.0),
+            constraint!(x >= 0.0),
+        ])
+        .solve()?;
 
-let solution = Problem::minimize(norm2(&x))
-    .subject_to([
-        constraint!((sum(&x)) == 1.0),
-        constraint!(x >= 0.0),
-    ])
-    .solve()
-    .unwrap();
-
-println!("Optimal value: {}", solution.value.unwrap());
-println!("x = {:?}", &solution[&x]);
+    println!("Status: {:?}", solution.status);
+    if let (SolveStatus::Optimal, Some(objective)) = (solution.status, solution.value) {
+        println!("Optimal value: {objective}");
+        println!("x = {:?}", x.value(&solution)?);
+    }
+    Ok(())
+}
 ```
 
 ## Building and Testing
@@ -52,7 +58,7 @@ println!("x = {:?}", &solution[&x]);
 # Build the library
 cargo build
 
-# Run all tests (159 tests)
+# Run all tests
 cargo test
 
 # Run a specific test
@@ -153,25 +159,45 @@ let soc = Constraint::soc(t, x);
 
 ## Accessing Solutions
 
+Use `expr.value(&solution)?` to evaluate any expression whose variables
+have values in the solution. The result is an owned `Array`. Use
+`.as_scalar()?` to extract an `f64` from an array with exactly one entry.
+
+For example, fixing `x = [3, 4]` gives an objective `sum(x) = 7`. You can
+also evaluate `norm2(x) = 5` after solving.
+
 ```rust
-let solution = problem.solve()?;
+let x = variable(2);
+let solution = Problem::minimize(sum(&x))
+    .constraint(x.eq(constant_vec(vec![3.0, 4.0])))
+    .solve()?;
 
-// Check status
-assert_eq!(solution.status, SolveStatus::Optimal);
-
-// Get optimal objective value
-let value = solution.value.unwrap();
-
-// Get variable values using indexing
-let x_val = &solution[&x];
-
-// Get scalar value
-let t_val = solution.value(&t);
-
-// Access dual variables (shadow prices)
-let duals = solution.duals();
-let dual_0 = solution.constraint_dual(0);  // Dual for first constraint
+if solution.status == SolveStatus::Optimal {
+    let objective = solution.value;
+    let point = x.value(&solution)?;
+    let length = norm2(&x).value(&solution)?.as_scalar()?;
+    let dual_0 = solution.constraint_dual(0);
+}
 ```
+
+The `solution.value` field holds the reported objective as an `Option<f64>`.
+Check `solution.status` before interpreting values as optimal. At iteration or
+time limits the current iterate may violate constraints. Infeasible and
+unbounded outcomes have a signed infinite objective and no primal values.
+Evaluating a missing variable returns an error. Constants can still be evaluated.
+
+### Migrating value access
+
+| Previous call | Current call |
+|---|---|
+| `x.value(&sol)` | `x.value(&sol)?` |
+| `expr.eval(&sol)?` | `expr.value(&sol)?` |
+| `sol.value(&x)` or `sol.try_value(&x)?` | `x.value(&sol)?.as_scalar()?` |
+| `arr.as_scalar().is_some()` | `arr.as_scalar().is_ok()` |
+| `arr.as_scalar()` when an `Option` is needed | `arr.as_scalar().ok()` |
+
+Use `expr.is_variable()` first if your code requires a variable. For borrowed
+access to stored variables, `solution.get_value(id)` and indexing are unchanged.
 
 ## Examples
 

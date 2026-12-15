@@ -31,23 +31,16 @@ fn main() -> Result<()> {
 
     println!("\nUnconstrained Results:");
     println!("  Status: {:?}", solution.status);
-    println!("  Optimal value: {:.6}", solution.value.unwrap());
+    let (SolveStatus::Optimal, Some(objective)) = (solution.status, solution.value) else {
+        return Ok(());
+    };
+    println!("  Optimal value: {:.6}", objective);
 
-    // Two equivalent ways to retrieve variable values:
-    let w_vals = &solution[&w]; // index into solution directly
-    let w_vals2 = w.value(&solution)?; // call .value() on the variable
-    println!(
-        "  w0 (intercept) = {:.6} / {:.6}",
-        w_vals[(0, 0)],
-        w_vals2[(0, 0)]
-    );
-    println!(
-        "  w1 (slope)     = {:.6} / {:.6}",
-        w_vals[(1, 0)],
-        w_vals2[(1, 0)]
-    );
+    let w_vals = w.value(&solution)?;
+    println!("  w0 (intercept) = {:.6}", w_vals[(0, 0)]);
+    println!("  w1 (slope)     = {:.6}", w_vals[(1, 0)]);
 
-    // Expression values: evaluate any sub-expression at the solution
+    // Evaluate the fitted values at the same solution.
     let fitted = matmul(&a, &w).value(&solution)?;
     println!(
         "  Fitted values: [{:.2}, {:.2}, {:.2}, {:.2}, {:.2}]",
@@ -70,7 +63,10 @@ fn main() -> Result<()> {
 
     println!("Constrained Results:");
     println!("  Status: {:?}", solution2.status);
-    println!("  Optimal value: {:.6}", solution2.value.unwrap());
+    let (SolveStatus::Optimal, Some(objective2)) = (solution2.status, solution2.value) else {
+        return Ok(());
+    };
+    println!("  Optimal value: {:.6}", objective2);
 
     let w2_vals = w2.value(&solution2)?;
     println!("  w0 (intercept) = {:.6}", w2_vals[(0, 0)]);

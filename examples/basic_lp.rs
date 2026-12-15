@@ -49,7 +49,10 @@ fn main() -> Result<()> {
     // Display results
     println!("\nResults:");
     println!("  Status: {:?}", solution.status);
-    println!("  Optimal profit: {:.4}", -solution.value.unwrap());
+    let (SolveStatus::Optimal, Some(objective)) = (solution.status, solution.value) else {
+        return Ok(());
+    };
+    println!("  Optimal profit: {:.4}", -objective);
 
     let x_vals = x.value(&solution)?;
     println!("  x1 = {:.4}", x_vals[(0, 0)]);
