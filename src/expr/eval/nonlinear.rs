@@ -27,22 +27,36 @@ fn scaled_squares(a: &Array) -> (f64, f64) {
         Array::Sparse(m) => m.values(),
     };
 
-    // Keep exact sums of squares exact at domain boundaries.
-    let squared = values.iter().map(|x| x * x).sum::<f64>();
-    if squared.is_normal() || squared.is_nan() {
-        return (squared, 1.0);
+    let mut largest = 0.0_f64;
+    for &value in values {
+        if value.is_nan() {
+            return (f64::NAN, 1.0);
+        }
+        largest = largest.max(value.abs());
+    }
+    if largest == 0.0 || largest.is_infinite() {
+        return (largest, 1.0);
     }
 
-    // Rescale only when the squares may have overflowed or underflowed.
-    let largest = values.iter().map(|x| x.abs()).fold(0.0, f64::max);
-    if largest == 0.0 || largest.is_infinite() {
-        return (squared, 1.0);
-    }
     // Keep only the exponent to scale by an exact power of two.
     let exponent = largest.to_bits() & f64::INFINITY.to_bits();
     let scale = f64::from_bits(exponent).max(f64::MIN_POSITIVE);
-    let sum = values.iter().map(|x| (x / scale).powi(2)).sum::<f64>();
-    (sum, scale)
+    let mut sum = 0.0;
+    let mut correction = 0.0;
+    for &value in values {
+        let x = value / scale;
+        let square = x * x;
+        let next = sum + square;
+        // Recover roundoff from both the addition and the multiplication.
+        let error = if sum >= square {
+            (sum - next) + square
+        } else {
+            (square - next) + sum
+        };
+        correction += error + x.mul_add(x, -square);
+        sum = next;
+    }
+    (sum + correction, scale)
 }
 
 pub(super) fn eval_norm2(a: &Array) -> f64 {
@@ -137,7 +151,13 @@ pub(super) fn eval_quad_over_lin(x: Array, y: Array) -> crate::Result<Array> {
         crate::CvxError::InvalidProblem("quad_over_lin: denominator must be scalar".into())
     })?;
     let (sum, scale) = scaled_squares(&x);
-    // Divide by the scaled denominator before restoring the other factor.
-    let quotient = (sum / (y_val / scale)) * scale;
+    // Divide before restoring both factors unless scaling a large finite
+    // denominator overflows. In that case the unscaled squares are small.
+    let denominator = y_val / scale;
+    let quotient = if denominator.is_infinite() && y_val.is_finite() {
+        sum * scale * scale / y_val
+    } else {
+        (sum / denominator) * scale
+    };
     Ok(Array::Scalar(quotient))
 }

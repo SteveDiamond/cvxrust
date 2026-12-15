@@ -72,15 +72,26 @@ fn constant_objectives_preserve_offsets_and_sense() {
 
 #[test]
 fn exact_vector_norms_preserve_the_square_root_domain() {
-    // 20^2 + 99^2 = 101^2. Rounding either residual below zero makes
-    // the square root infeasible during constant folding.
-    let x = constant_vec(vec![20.0, 99.0]);
-    for residual in [
-        norm2(&x) - constant(101.0),
-        sum_squares(&x) - constant(10201.0),
+    let k = 12_345.0;
+    let m = 15_000_001.0;
+    for (entries, norm) in [
+        (vec![20.0, 99.0], 101.0),
+        // Each small square loses one unit when added to the first square.
+        (vec![k * k - 1.0, k, k, k, k], k * k + 1.0),
+        // Each (7m)^2 rounds down, but the total (10m)^2 is exact.
+        (vec![7.0 * m, 7.0 * m, m, m], 10.0 * m),
     ] {
-        let problem = Problem::maximize(power(&residual, 0.5)).build();
-        assert_constant_solution(&problem, 0.0);
+        let x = constant_vec(entries);
+        let squared = constant(norm * norm);
+        // Rounding a residual below zero makes the square root infeasible.
+        for residual in [
+            norm2(&x) - constant(norm),
+            sum_squares(&x) - &squared,
+            quad_over_lin(&x, &squared) - constant(1.0),
+        ] {
+            let problem = Problem::maximize(power(&residual, 0.5)).build();
+            assert_constant_solution(&problem, 0.0);
+        }
     }
 }
 
@@ -88,13 +99,16 @@ fn exact_vector_norms_preserve_the_square_root_domain() {
 fn squared_norms_preserve_finite_objectives_at_extreme_scales() -> Result<()> {
     let a = (f64::MAX / 2.0).sqrt();
     let x = constant_vec(vec![a, a]);
-    let squared = Problem::minimize(sum_squares(&x)).solve()?;
-    assert_eq!(squared.status, SolveStatus::Optimal);
-    approx::assert_relative_eq!(squared.value.unwrap(), f64::MAX, max_relative = 1e-14);
+    for input in [&x, &constant(f64::MAX.sqrt())] {
+        let squared = Problem::minimize(sum_squares(input)).solve()?;
+        assert_eq!(squared.status, SolveStatus::Optimal);
+        approx::assert_relative_eq!(squared.value.unwrap(), f64::MAX, max_relative = 1e-14);
+    }
 
     for (numerator, denominator, expected) in [
         (x, f64::MAX, 1.0),
         (constant(-f64::MAX), f64::MAX, f64::MAX),
+        (constant(0.5), f64::MAX, 0.25 / f64::MAX),
         (constant_vec(vec![1e-200; 2]), 1e-200, 2e-200),
         (constant_vec(vec![1e200; 2]), 1e200, 2e200),
     ] {
