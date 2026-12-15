@@ -1052,6 +1052,18 @@ fn test_eval_exp_log() -> Result<()> {
 }
 
 #[test]
+fn test_eval_long_addition_chain() -> Result<()> {
+    let (x, ctx) = make_var_scalar(2.0);
+    let objective = (0..110).fold(constant(0.0), |total, _| total + &x);
+    assert!((objective.value(&ctx)?.as_scalar()? - 220.0).abs() < 1e-12);
+
+    let solution = Problem::minimize(objective).constraint(x.eq(1.0)).solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    assert!((solution.value.unwrap() - 110.0).abs() < 1e-6);
+    Ok(())
+}
+
+#[test]
 fn test_eval_with_solution() -> Result<()> {
     let x = variable(());
     let obj = &x * 2.0;

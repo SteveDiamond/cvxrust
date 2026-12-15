@@ -54,6 +54,18 @@ fn check_shape(array: &Array, expected: &Shape) -> crate::Result<()> {
     Ok(())
 }
 
+// Keep operand and shape temporaries out of the recursive dispatcher's stack frame.
+fn eval_binary(
+    a: &Expr,
+    b: &Expr,
+    mut evaluate: impl FnMut(&Expr) -> crate::Result<Array>,
+    op: impl FnOnce(Array, &Shape, Array, &Shape) -> crate::Result<Array>,
+) -> crate::Result<Array> {
+    let av = evaluate(a)?;
+    let bv = evaluate(b)?;
+    op(av, &a.try_shape()?, bv, &b.try_shape()?)
+}
+
 impl Expr {
     /// Evaluate this expression at the variable values in `ctx`.
     ///
@@ -106,83 +118,59 @@ impl Expr {
             Expr::Variable(_) => evaluate(self),
             Expr::Constant(c) => Ok(c.value.clone()),
 
-            Expr::Add(a, b) => {
-                let av = evaluate(a)?;
-                let bv = evaluate(b)?;
-                eval_add(av, &a.try_shape()?, bv, &b.try_shape()?)
-            }
-            Expr::Neg(a) => Ok(eval_neg(evaluate(a)?)),
-            Expr::Mul(a, b) => {
-                let av = evaluate(a)?;
-                let bv = evaluate(b)?;
-                eval_mul(av, &a.try_shape()?, bv, &b.try_shape()?)
-            }
-            Expr::Promote(a, shape) => eval_promote(evaluate(a)?, shape),
+            Expr::Add(a, b) => eval_binary(a, b, evaluate, eval_add),
+            Expr::Neg(a) => evaluate(a).map(eval_neg),
+            Expr::Mul(a, b) => eval_binary(a, b, evaluate, eval_mul),
+            Expr::Promote(a, shape) => evaluate(a).and_then(|v| eval_promote(v, shape)),
             Expr::Sum(a, axis) => {
                 if axis.is_some() {
                     self.try_shape()?;
                 }
-                eval_sum(evaluate(a)?, *axis)
+                evaluate(a).and_then(|v| eval_sum(v, *axis))
             }
-            Expr::Reshape(a, shape) => eval_reshape(evaluate(a)?, shape),
-            Expr::Index(a, spec) => eval_index(evaluate(a)?, &a.try_shape()?, spec),
+            Expr::Reshape(a, shape) => evaluate(a).and_then(|v| eval_reshape(v, shape)),
+            Expr::Index(a, spec) => evaluate(a).and_then(|v| eval_index(v, &a.try_shape()?, spec)),
             Expr::VStack(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs.iter().map(|e| evaluate(e)).collect();
-                eval_vstack(arrs?)
+                arrs.and_then(eval_vstack)
             }
             Expr::HStack(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs.iter().map(|e| evaluate(e)).collect();
-                eval_hstack(arrs?)
+                arrs.and_then(eval_hstack)
             }
-            Expr::Transpose(a) => Ok(eval_transpose(evaluate(a)?)),
-            Expr::Trace(a) => Ok(eval_trace(evaluate(a)?)),
-            Expr::MatMul(a, b) => {
-                let av = evaluate(a)?;
-                let bv = evaluate(b)?;
-                eval_matmul(av, &a.try_shape()?, bv, &b.try_shape()?)
-            }
-            Expr::Norm1(a) => Ok(Array::Scalar(eval_norm1(&evaluate(a)?))),
-            Expr::Norm2(a) => Ok(Array::Scalar(eval_norm2(&evaluate(a)?))),
-            Expr::NormInf(a) => Ok(Array::Scalar(eval_norminf(&evaluate(a)?))),
-            Expr::Abs(a) => Ok(eval_elementwise(evaluate(a)?, f64::abs)),
-            Expr::Pos(a) => Ok(eval_elementwise(evaluate(a)?, |x| x.max(0.0))),
-            Expr::NegPart(a) => Ok(eval_elementwise(evaluate(a)?, |x| (-x).max(0.0))),
+            Expr::Transpose(a) => evaluate(a).map(eval_transpose),
+            Expr::Trace(a) => evaluate(a).map(eval_trace),
+            Expr::MatMul(a, b) => eval_binary(a, b, evaluate, eval_matmul),
+            Expr::Norm1(a) => evaluate(a).map(|v| Array::Scalar(eval_norm1(&v))),
+            Expr::Norm2(a) => evaluate(a).map(|v| Array::Scalar(eval_norm2(&v))),
+            Expr::NormInf(a) => evaluate(a).map(|v| Array::Scalar(eval_norminf(&v))),
+            Expr::Abs(a) => evaluate(a).map(|v| eval_elementwise(v, f64::abs)),
+            Expr::Pos(a) => evaluate(a).map(|v| eval_elementwise(v, |x| x.max(0.0))),
+            Expr::NegPart(a) => evaluate(a).map(|v| eval_elementwise(v, |x| (-x).max(0.0))),
             Expr::Maximum(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs
                     .iter()
                     .map(|e| Ok((evaluate(e)?, e.try_shape()?)))
                     .collect();
-                eval_maximum(arrs?)
+                arrs.and_then(eval_maximum)
             }
             Expr::Minimum(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs
                     .iter()
                     .map(|e| Ok((evaluate(e)?, e.try_shape()?)))
                     .collect();
-                eval_minimum(arrs?)
+                arrs.and_then(eval_minimum)
             }
-            Expr::QuadForm(x, p) => {
-                let xv = evaluate(x)?;
-                let pv = evaluate(p)?;
-                eval_quad_form(xv, pv)
-            }
-            Expr::SumSquares(a) => Ok(Array::Scalar(eval_sum_squares(&evaluate(a)?))),
-            Expr::QuadOverLin(x, y) => {
-                let xv = evaluate(x)?;
-                let yv = evaluate(y)?;
-                eval_quad_over_lin(xv, yv)
-            }
-            Expr::Exp(a) => Ok(eval_elementwise(evaluate(a)?, f64::exp)),
-            Expr::Log(a) => Ok(eval_elementwise(evaluate(a)?, f64::ln)),
-            Expr::Entropy(a) => Ok(eval_elementwise(evaluate(a)?, |x| {
-                if x <= 0.0 { 0.0 } else { -x * x.ln() }
-            })),
-            Expr::Power(a, p) => {
-                let p = *p;
-                Ok(eval_elementwise(evaluate(a)?, move |x| x.powf(p)))
-            }
-            Expr::Cumsum(a, axis) => eval_cumsum(evaluate(a)?, *axis),
-            Expr::Diag(a) => eval_diag(evaluate(a)?, &a.try_shape()?),
+            Expr::QuadForm(x, p) => eval_quad_form(evaluate(x)?, evaluate(p)?),
+            Expr::SumSquares(a) => evaluate(a).map(|v| Array::Scalar(eval_sum_squares(&v))),
+            Expr::QuadOverLin(x, y) => eval_quad_over_lin(evaluate(x)?, evaluate(y)?),
+            Expr::Exp(a) => evaluate(a).map(|v| eval_elementwise(v, f64::exp)),
+            Expr::Log(a) => evaluate(a).map(|v| eval_elementwise(v, f64::ln)),
+            Expr::Entropy(a) => evaluate(a)
+                .map(|v| eval_elementwise(v, |x| if x <= 0.0 { 0.0 } else { -x * x.ln() })),
+            Expr::Power(a, p) => evaluate(a).map(|v| eval_elementwise(v, |x| x.powf(*p))),
+            Expr::Cumsum(a, axis) => evaluate(a).and_then(|v| eval_cumsum(v, *axis)),
+            Expr::Diag(a) => evaluate(a).and_then(|v| eval_diag(v, &a.try_shape()?)),
         }
     }
 }
