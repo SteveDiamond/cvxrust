@@ -137,8 +137,9 @@ impl Expr {
             // Affine operations preserve/combine curvatures
             Expr::Add(a, b) => add_curvature(a.curvature(), b.curvature()),
             Expr::Neg(a) => a.curvature().negate(),
-            Expr::Mul(a, b) => mul_curvature(a, b),
-            Expr::MatMul(a, b) => matmul_curvature(a, b),
+            // A scalar reduction can hide an incompatible product's dimensions.
+            Expr::MatMul(..) if self.try_shape().is_err() => Curvature::Unknown,
+            Expr::Mul(a, b) | Expr::MatMul(a, b) => mul_curvature(a, b),
             Expr::Promote(a, _) => a.curvature(),
             Expr::Sum(a, _) => a.curvature(),
             Expr::Reshape(a, _) => a.curvature(),
@@ -351,11 +352,6 @@ fn mul_curvature(a: &Expr, b: &Expr) -> Curvature {
         Sign::Unknown if other.is_affine() => Curvature::Affine,
         Sign::Unknown => Curvature::Unknown,
     }
-}
-
-/// Handle matrix multiplication curvature.
-fn matmul_curvature(a: &Expr, b: &Expr) -> Curvature {
-    mul_curvature(a, b)
 }
 
 /// Combine curvatures for stacking operations.

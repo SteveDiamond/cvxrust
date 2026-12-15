@@ -104,12 +104,12 @@ pub(super) fn eval_vstack(arrays: Vec<Array>) -> crate::Result<Array> {
     if arrays.is_empty() {
         return Ok(Array::Scalar(0.0));
     }
-    let mats: Vec<DMatrix<f64>> = arrays.into_iter().map(arr_to_dense).collect();
-    let ncols = mats[0].ncols();
-    let total_rows: usize = mats.iter().map(|m| m.nrows()).sum();
-    let mut result = DMatrix::zeros(total_rows, ncols);
+    let shape = arrays[1..]
+        .iter()
+        .try_fold(arrays[0].shape(), |shape, a| shape.try_vstack(&a.shape()))?;
+    let mut result = DMatrix::zeros(shape.rows(), shape.cols());
     let mut row_offset = 0;
-    for m in mats {
+    for m in arrays.into_iter().map(arr_to_dense) {
         let nrows = m.nrows();
         result.rows_mut(row_offset, nrows).copy_from(&m);
         row_offset += nrows;
@@ -121,12 +121,12 @@ pub(super) fn eval_hstack(arrays: Vec<Array>) -> crate::Result<Array> {
     if arrays.is_empty() {
         return Ok(Array::Scalar(0.0));
     }
-    let mats: Vec<DMatrix<f64>> = arrays.into_iter().map(arr_to_dense).collect();
-    let nrows = mats[0].nrows();
-    let total_cols: usize = mats.iter().map(|m| m.ncols()).sum();
-    let mut result = DMatrix::zeros(nrows, total_cols);
+    let shape = arrays[1..]
+        .iter()
+        .try_fold(arrays[0].shape(), |shape, a| shape.try_hstack(&a.shape()))?;
+    let mut result = DMatrix::zeros(shape.rows(), shape.cols());
     let mut col_offset = 0;
-    for m in mats {
+    for m in arrays.into_iter().map(arr_to_dense) {
         let ncols = m.ncols();
         result.columns_mut(col_offset, ncols).copy_from(&m);
         col_offset += ncols;

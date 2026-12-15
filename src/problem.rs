@@ -77,7 +77,9 @@ fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<
             Expr::Index(source, spec) => source
                 .try_shape()
                 .and_then(|shape| spec.validate_for(&shape)),
-            Expr::Sum(_, Some(_)) => node.try_shape().map(|_| ()),
+            Expr::Sum(_, Some(_)) | Expr::VStack(_) | Expr::HStack(_) => {
+                node.try_shape().map(|_| ())
+            }
             _ => Ok(()),
         };
     });

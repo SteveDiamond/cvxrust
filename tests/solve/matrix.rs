@@ -11,6 +11,40 @@ use cvxrust::prelude::*;
 use std::sync::Arc;
 
 #[test]
+fn reductions_reject_incompatible_products() {
+    for x in [variable(3), ones(3)] {
+        let product = matmul(&eye(2), &x);
+        for problem in [
+            Problem::minimize(sum(&product)),
+            Problem::minimize(norm2(&product)),
+            Problem::minimize(constant(0.0)).constraint(sum(&product).eq(1.0)),
+        ] {
+            assert!(matches!(problem.solve(), Err(CvxError::NotDcp(_))));
+        }
+    }
+}
+
+#[test]
+fn incompatible_stack_operands_return_errors() -> Result<()> {
+    let context = Problem::minimize(constant(0.0)).solve()?;
+    assert_eq!(context.status, SolveStatus::Optimal);
+    for expr in [
+        Expr::HStack(vec![Arc::new(ones(2)), Arc::new(ones(3))]),
+        Expr::VStack(vec![Arc::new(ones((1, 2))), Arc::new(ones((1, 3)))]),
+    ] {
+        assert!(matches!(
+            expr.value(&context),
+            Err(CvxError::InvalidProblem(_))
+        ));
+        assert!(matches!(
+            Problem::minimize(sum(&expr)).solve(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_index_specs_fail_before_canonicalization() -> Result<()> {
     let context = Problem::minimize(constant(0.0)).solve()?;
     assert_eq!(context.status, SolveStatus::Optimal);
