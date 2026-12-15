@@ -25,6 +25,26 @@ fn reductions_reject_incompatible_products() {
 }
 
 #[test]
+fn single_operand_stacks_preserve_the_column_axis() -> Result<()> {
+    for (x, values, expected) in [
+        (variable(()), constant(3.0), 3.0),
+        (variable(2), constant_vec(vec![3.0, 4.0]), 7.0),
+    ] {
+        for column in [hstack(vec![x.clone()]), vstack(vec![x.clone()])] {
+            assert_eq!(column.shape(), Shape::matrix(x.shape().rows(), 1));
+            let objective = sum(&sum_axis(&column, 1));
+            let solution = Problem::minimize(objective.clone())
+                .constraint(x.eq(values.clone()))
+                .solve()?;
+            assert_eq!(solution.status, SolveStatus::Optimal);
+            assert!((solution.value.unwrap() - expected).abs() < TOL);
+            assert!((objective.value(&solution)?.as_scalar()? - expected).abs() < TOL);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn incompatible_stack_operands_return_errors() -> Result<()> {
     let context = Problem::minimize(constant(0.0)).solve()?;
     assert_eq!(context.status, SolveStatus::Optimal);
