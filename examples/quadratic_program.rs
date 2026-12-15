@@ -39,6 +39,7 @@ fn main() -> Result<()> {
     println!("  Status: {:?}", solution.status);
     assert_eq!(solution.status, SolveStatus::Optimal);
     let objective = solution.value.unwrap();
+    assert!(objective.is_finite() && objective >= 0.0);
     println!("  Optimal value: {:.6}", objective);
 
     let x_vals = x.value(&solution)?;

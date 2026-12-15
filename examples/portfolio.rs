@@ -54,6 +54,7 @@ fn main() -> Result<()> {
     // Results
     assert_eq!(solution.status, SolveStatus::Optimal);
     let variance = solution.value.unwrap();
+    assert!(variance.is_finite() && variance > 0.0);
     println!("Optimal Portfolio:");
     let portfolio = x.value(&solution)?;
     let assets = ["A", "B", "C", "D"];
@@ -103,7 +104,9 @@ fn main() -> Result<()> {
             ])
             .solve()?;
         assert_eq!(sol.status, SolveStatus::Optimal, "target return {target}");
-        let std = sol.value.unwrap().sqrt();
+        let variance = sol.value.unwrap();
+        assert!(variance.is_finite() && variance >= 0.0);
+        let std = variance.sqrt();
         println!(
             "  Return: {:.1}%  →  Risk: {:.2}%",
             target * 100.0,

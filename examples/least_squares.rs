@@ -34,6 +34,7 @@ fn main() -> Result<()> {
     println!("  Status: {:?}", solution.status);
     assert_eq!(solution.status, SolveStatus::Optimal);
     let objective = solution.value.unwrap();
+    assert!(objective.is_finite());
     println!("  Optimal value: {:.6}", objective);
 
     let w_vals = w.value(&solution)?;
@@ -65,6 +66,7 @@ fn main() -> Result<()> {
     println!("  Status: {:?}", solution2.status);
     assert_eq!(solution2.status, SolveStatus::Optimal);
     let objective2 = solution2.value.unwrap();
+    assert!(objective2.is_finite());
     println!("  Optimal value: {:.6}", objective2);
 
     let w2_vals = w2.value(&solution2)?;

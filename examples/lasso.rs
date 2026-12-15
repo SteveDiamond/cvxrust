@@ -49,6 +49,7 @@ fn main() -> Result<()> {
     let solution_ls = Problem::minimize(sum_squares(&residual_ls)).solve()?;
     assert_eq!(solution_ls.status, SolveStatus::Optimal);
     let value = solution_ls.value.unwrap();
+    assert!(value.is_finite());
 
     let x_ls_vals = x_ls.value(&solution_ls)?;
     println!("Coefficients:");
@@ -70,6 +71,7 @@ fn main() -> Result<()> {
     let solution = Problem::minimize(objective).solve()?;
     assert_eq!(solution.status, SolveStatus::Optimal);
     let value = solution.value.unwrap();
+    assert!(value.is_finite());
 
     let x_vals = x.value(&solution)?;
     println!("Coefficients:");
@@ -97,6 +99,7 @@ fn main() -> Result<()> {
     let solution2 = Problem::minimize(objective2).solve()?;
     assert_eq!(solution2.status, SolveStatus::Optimal);
     let value = solution2.value.unwrap();
+    assert!(value.is_finite());
 
     let x2_vals = x2.value(&solution2)?;
     println!("Coefficients:");
