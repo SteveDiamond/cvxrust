@@ -114,6 +114,19 @@ fn shared_variable_ids_require_matching_storage_dimensions() -> Result<()> {
 }
 
 #[test]
+fn objective_size_is_checked_before_constraints() {
+    let objective = variable(2);
+    let expected = Problem::minimize(objective.clone()).solve().unwrap_err();
+    let invalid = variable(vec![1, 1, 2]);
+    let actual = Problem::minimize(objective)
+        .constraint(sum(&invalid).eq(1.0))
+        .solve()
+        .unwrap_err();
+    assert!(matches!(actual, CvxError::InvalidProblem(_)));
+    assert_eq!(actual.to_string(), expected.to_string());
+}
+
+#[test]
 fn objective_size_is_checked_before_dcp() {
     for (shape, scalar) in [(Shape::scalar(), true), (Shape::vector(2), false)] {
         let problem = Problem::maximize(power(&variable(shape), 2.0)).build();

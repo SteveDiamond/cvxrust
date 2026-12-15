@@ -57,9 +57,27 @@ pub struct Problem {
     pub constraints: Vec<Constraint>,
 }
 
-struct ProblemShapes {
-    variables: Vec<(ExprId, Shape)>,
-    validation: Result<()>,
+type VariableShapes = std::collections::HashMap<ExprId, Shape>;
+
+fn sorted_variables(shapes: VariableShapes) -> Vec<(ExprId, Shape)> {
+    let mut variables: Vec<_> = shapes.into_iter().collect();
+    variables.sort_by_key(|(id, _)| id.raw());
+    variables
+}
+
+fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<()> {
+    let mut validation = Ok(());
+    expr.visit(&mut |node| {
+        if validation.is_err() {
+            return;
+        }
+        validation = match node {
+            Expr::Variable(v) => validate_shape(&v.shape, shapes.insert(v.id, v.shape.clone())),
+            Expr::Promote(_, shape) | Expr::Reshape(_, shape) => shape.validate_rank(),
+            _ => Ok(()),
+        };
+    });
+    validation
 }
 
 fn validate_shape(shape: &Shape, previous: Option<Shape>) -> Result<()> {
@@ -117,38 +135,21 @@ impl Problem {
         vars
     }
 
-    /// Get all variables with their shapes, retaining the last occurrence of each ID.
-    pub fn variable_shapes(&self) -> Vec<(ExprId, Shape)> {
-        self.collect_shapes().variables
+    fn constraint_expressions(&self) -> impl Iterator<Item = &Expr> {
+        self.constraints.iter().flat_map(Constraint::expressions)
     }
 
-    /// Validate every occurrence while collecting the shapes used for solution storage.
-    fn collect_shapes(&self) -> ProblemShapes {
-        let mut shapes = std::collections::HashMap::new();
-        let mut validation = Ok(());
-        let mut visit = |expr: &Expr| {
-            let (shape, previous) = match expr {
-                Expr::Variable(v) => (&v.shape, shapes.insert(v.id, v.shape.clone())),
-                Expr::Promote(_, shape) | Expr::Reshape(_, shape) => (shape, None),
-                _ => return,
-            };
-            if validation.is_ok() {
-                validation = validate_shape(shape, previous);
-            }
-        };
-        self.objective.expr().visit(&mut visit);
-        for constraint in &self.constraints {
-            for expr in constraint.expressions() {
-                expr.visit(&mut visit);
-            }
+    /// Get all variables with their shapes, retaining the last occurrence of each ID.
+    pub fn variable_shapes(&self) -> Vec<(ExprId, Shape)> {
+        let mut shapes = VariableShapes::new();
+        for expr in std::iter::once(self.objective.expr()).chain(self.constraint_expressions()) {
+            expr.visit(&mut |node| {
+                if let Expr::Variable(v) = node {
+                    shapes.insert(v.id, v.shape.clone());
+                }
+            });
         }
-
-        let mut variables: Vec<_> = shapes.into_iter().collect();
-        variables.sort_by_key(|(id, _)| id.raw());
-        ProblemShapes {
-            variables,
-            validation,
-        }
+        sorted_variables(shapes)
     }
 
     /// Solve the problem with default settings.
@@ -190,22 +191,19 @@ impl Problem {
     /// opposite signs require the variable to be zero. Unused clones have no effect.
     /// Bound tracking is independent for each solve.
     pub fn solve_with(&self, settings: Settings) -> Result<Solution> {
-        let shapes = self.collect_shapes();
-        shapes.validation?;
-        let mut all_vars = shapes.variables;
-
-        if self
-            .objective
-            .expr()
-            .shape()
-            .dims()
-            .iter()
-            .any(|&dim| dim != 1)
-        {
+        let mut shapes = VariableShapes::new();
+        let objective = self.objective.expr();
+        check_and_collect_shapes(objective, &mut shapes)?;
+        if objective.shape().dims().iter().any(|&dim| dim != 1) {
             return Err(CvxError::InvalidProblem(
                 "Objective must contain exactly one entry".into(),
             ));
         }
+
+        for expr in self.constraint_expressions() {
+            check_and_collect_shapes(expr, &mut shapes)?;
+        }
+        let mut all_vars = sorted_variables(shapes);
 
         // Check DCP compliance
         if !self.is_dcp() {
