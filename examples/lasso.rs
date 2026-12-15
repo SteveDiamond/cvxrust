@@ -15,7 +15,15 @@ SPDX-License-Identifier: Apache-2.0
 
 use cvxrust::prelude::*;
 
-pub fn fit(lambda: f64) -> Result<Array> {
+pub struct Fit {
+    pub lambda: f64,
+    pub coefficients: Array,
+    pub objective: f64,
+    pub squared_error: f64,
+    pub l1_norm: f64,
+}
+
+fn fit(lambda: f64) -> Result<Fit> {
     // Each line contains one feature column across the six samples.
     #[rustfmt::skip]
     let a = constant_matrix(vec![
@@ -52,12 +60,18 @@ pub fn fit(lambda: f64) -> Result<Array> {
     assert!(value.is_finite());
 
     // Evaluate the two terms at the same solution.
-    let squared_error = loss.value(&solution)?.as_scalar()?;
-    let l1_norm = penalty.value(&solution)?.as_scalar()?;
-    println!("  Objective: {value:.6}");
-    println!("  Squared error: {squared_error:.6}");
-    println!("  L1 norm: {l1_norm:.6}");
-    x.value(&solution)
+    Ok(Fit {
+        lambda,
+        coefficients: x.value(&solution)?,
+        objective: value,
+        squared_error: loss.value(&solution)?.as_scalar()?,
+        l1_norm: penalty.value(&solution)?.as_scalar()?,
+    })
+}
+
+// Compare ordinary least squares with two levels of L1 regularization.
+pub fn regularization_path() -> Result<Vec<Fit>> {
+    [0.0, 0.5, 1.0].into_iter().map(fit).collect()
 }
 
 #[cfg(not(test))]
@@ -65,12 +79,13 @@ fn main() -> Result<()> {
     println!("Recover sparse coefficients from 6 samples and 10 features");
     println!("True model: y = 3*x1 + 2*x4 + x8");
 
-    // Compare ordinary least squares with two levels of L1 regularization.
-    for lambda in [0.0, 0.5, 1.0] {
-        println!("\nlambda = {lambda}");
-        let coefficients = fit(lambda)?;
-        for i in 0..coefficients.size() {
-            println!("  x{}: {:.6}", i + 1, coefficients[(i, 0)]);
+    for fit in regularization_path()? {
+        println!("\nlambda = {}", fit.lambda);
+        println!("  Objective: {:.6}", fit.objective);
+        println!("  Squared error: {:.6}", fit.squared_error);
+        println!("  L1 norm: {:.6}", fit.l1_norm);
+        for i in 0..fit.coefficients.size() {
+            println!("  x{}: {:.6}", i + 1, fit.coefficients[(i, 0)]);
         }
     }
     Ok(())

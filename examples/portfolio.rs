@@ -17,13 +17,14 @@ SPDX-License-Identifier: Apache-2.0
 use cvxrust::prelude::*;
 
 pub struct Portfolio {
+    pub target_return: f64,
     pub weights: Array,
     pub expected_return: f64,
     pub variance: f64,
     pub return_dual: f64,
 }
 
-pub fn optimize(target_return: f64) -> Result<Portfolio> {
+fn optimize(target_return: f64) -> Result<Portfolio> {
     // 4 assets with different risk/return profiles
     let mu = constant_vec(vec![0.12, 0.10, 0.07, 0.05]);
 
@@ -57,6 +58,7 @@ pub fn optimize(target_return: f64) -> Result<Portfolio> {
         .expect("missing return constraint dual");
 
     Ok(Portfolio {
+        target_return,
         weights: x.value(&solution)?,
         expected_return,
         variance,
@@ -64,13 +66,22 @@ pub fn optimize(target_return: f64) -> Result<Portfolio> {
     })
 }
 
+pub fn portfolios() -> Result<(Portfolio, Vec<Portfolio>)> {
+    let portfolio = optimize(0.09)?;
+    let mut frontier = Vec::new();
+    for target in [0.06, 0.08, 0.10, 0.12] {
+        frontier.push(optimize(target)?);
+    }
+    Ok((portfolio, frontier))
+}
+
 #[cfg(not(test))]
 fn main() -> Result<()> {
+    let (portfolio, frontier) = portfolios()?;
     println!("Assets: A, B, C, D");
     println!("Expected returns: [12%, 10%, 7%, 5%]");
-    println!("Target return: 9%\n");
+    println!("Target return: {:.0}%\n", portfolio.target_return * 100.0);
 
-    let portfolio = optimize(0.09)?;
     println!("Optimal Portfolio:");
     for (i, asset) in ["A", "B", "C", "D"].iter().enumerate() {
         println!("  Asset {asset}: {:.2}%", portfolio.weights[(i, 0)] * 100.0);
@@ -92,11 +103,10 @@ fn main() -> Result<()> {
     );
 
     println!("\nEfficient Frontier:");
-    for target in [0.06, 0.08, 0.10, 0.12] {
-        let point = optimize(target)?;
+    for point in frontier {
         println!(
             "  Target: {:.1}%  Return: {:.2}%  Risk: {:.2}%",
-            target * 100.0,
+            point.target_return * 100.0,
             point.expected_return * 100.0,
             point.variance.sqrt() * 100.0
         );

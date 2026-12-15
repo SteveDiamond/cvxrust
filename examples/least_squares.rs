@@ -13,11 +13,13 @@ SPDX-License-Identifier: Apache-2.0
 
 use cvxrust::prelude::*;
 
-pub fn fit(nonnegative: bool) -> Result<(Array, Array)> {
+pub const OBSERVATIONS: [f64; 5] = [3.1, 5.2, 6.8, 9.1, 10.9];
+
+pub fn fit(observations: [f64; 5], nonnegative: bool) -> Result<(Array, Array)> {
     // Each row of A is [1, x_i] for the line y = w_0 + w_1*x.
     let x = constant_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
     let a = hstack(vec![ones(5), x]);
-    let b = constant_vec(vec![3.1, 5.2, 6.8, 9.1, 10.9]);
+    let b = constant_vec(observations.to_vec());
 
     let w = variable(2);
     let fitted = matmul(&a, &w);
@@ -41,7 +43,7 @@ fn main() -> Result<()> {
     println!("Fitting y = w0 + w1*x to 5 data points");
     for (label, nonnegative) in [("Unconstrained", false), ("Nonnegative", true)] {
         println!("\n{label} least squares");
-        let (coefficients, fitted) = fit(nonnegative)?;
+        let (coefficients, fitted) = fit(OBSERVATIONS, nonnegative)?;
         println!("  Intercept: {:.6}", coefficients[(0, 0)]);
         println!("  Slope: {:.6}", coefficients[(1, 0)]);
         print!("  Fitted values:");
