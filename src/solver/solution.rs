@@ -69,61 +69,12 @@ pub struct Solution {
 }
 
 impl Solution {
-    /// Get the value of a variable.
+    /// Borrow a stored variable value by ID.
+    ///
+    /// Returns `None` if there is no primal iterate or the variable is absent.
+    /// Use [`Expr::value`](crate::expr::Expr::value) to evaluate an expression.
     pub fn get_value(&self, var_id: ExprId) -> Option<&Array> {
         self.primal.as_ref().and_then(|p| p.get(&var_id))
-    }
-
-    /// Get scalar value for a variable. Panics if variable is not found or not scalar.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use cvxrust::prelude::*;
-    ///
-    /// let x = variable(());
-    /// let solution = Problem::minimize(x.clone())
-    ///     .subject_to([x.ge(1.0)])
-    ///     .solve()
-    ///     .unwrap();
-    ///
-    /// let x_val = solution.value(&x);
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics if the expression is not a variable, the variable is not in the
-    /// solution, or the variable is not scalar. Use `try_value()` for explicit
-    /// error handling, or index operator `solution[&x]` for vectors/matrices.
-    pub fn value(&self, var: &crate::expr::Expr) -> f64 {
-        self.try_value(var).expect("failed to get scalar value")
-    }
-
-    /// Get scalar value for a variable, returning an error on failure.
-    ///
-    /// This is the fallible version of `value()`. Use this when you need
-    /// explicit error handling.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - The expression is not a variable
-    /// - The variable is not in the solution
-    /// - The variable is not scalar (use index operator for vectors/matrices)
-    pub fn try_value(&self, var: &crate::expr::Expr) -> crate::Result<f64> {
-        let var_id = var.variable_id().ok_or_else(|| {
-            crate::CvxError::InvalidProblem("Expression is not a variable".into())
-        })?;
-        let arr = self
-            .get_value(var_id)
-            .ok_or_else(|| crate::CvxError::InvalidProblem("Variable not in solution".into()))?;
-        match arr {
-            Array::Scalar(v) => Ok(*v),
-            Array::Dense(m) if m.nrows() == 1 && m.ncols() == 1 => Ok(m[(0, 0)]),
-            _ => Err(crate::CvxError::InvalidProblem(
-                "Variable is not scalar; use index operator for vectors/matrices".into(),
-            )),
-        }
     }
 
     /// Get all dual variable values (Lagrange multipliers).
@@ -204,7 +155,8 @@ impl std::ops::Index<&crate::expr::Expr> for Solution {
     ///
     /// # Panics
     ///
-    /// Panics if the variable is not found or is a scalar (use `.value()` for scalars).
+    /// Panics if the expression is not a variable or has no stored dense
+    /// matrix. For scalars, use `x.value(&solution)?.as_scalar()?`.
     ///
     /// # Example
     ///
@@ -225,7 +177,7 @@ impl std::ops::Index<&crate::expr::Expr> for Solution {
         match self.get_value(var_id).expect("Variable not in solution") {
             Array::Dense(m) => m,
             Array::Scalar(_) => {
-                panic!("Variable is scalar, use .value() method instead of indexing")
+                panic!("Variable is scalar, use x.value(&solution)?.as_scalar()?")
             }
             Array::Sparse(_) => unreachable!("Solution values are never sparse"),
         }
@@ -234,6 +186,6 @@ impl std::ops::Index<&crate::expr::Expr> for Solution {
 
 impl Evaluable for Solution {
     fn get_variable_value(&self, id: ExprId) -> Option<&Array> {
-        self.primal.as_ref()?.get(&id)
+        self.get_value(id)
     }
 }

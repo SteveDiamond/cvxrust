@@ -93,14 +93,8 @@ pub(super) fn eval_matmul(
             "Cannot matrix-multiply shapes {a_shape} and {b_shape}"
         ))
     })?;
-    for (array, source) in [(&a, a_shape), (&b, b_shape)] {
-        let actual = array.shape();
-        if actual.rows() != source.rows() || actual.cols() != source.cols() {
-            return Err(crate::CvxError::InvalidProblem(format!(
-                "Evaluated shape {actual} does not match expression shape {source}"
-            )));
-        }
-    }
+    super::check_shape(&a, a_shape)?;
+    super::check_shape(&b, b_shape)?;
     let mut am = arr_to_dense(a);
     let bm = arr_to_dense(b);
     if a_shape.is_vector() {

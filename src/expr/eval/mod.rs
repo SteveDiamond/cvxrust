@@ -3,31 +3,11 @@ Copyright 2026 CVXRust Authors
 SPDX-License-Identifier: Apache-2.0
 */
 
-//! Expression evaluation given a solution.
-//!
-//! This module provides the `Evaluable` trait and `Expr::eval()` method,
-//! allowing users to compute the value of any expression (not just variables)
-//! after solving a problem.
-//!
-//! # Example
-//!
-//! ```
-//! use cvxrust::prelude::*;
-//!
-//! let x = variable(5);
-//! let obj = norm2(&x);
-//!
-//! let solution = Problem::minimize(obj.clone())
-//!     .subject_to([x.ge(1.0)])
-//!     .solve()
-//!     .unwrap();
-//!
-//! // Evaluate any expression, not just variables
-//! let norm_val = obj.value(&solution);
-//! let x_vals = x.eval(&solution).unwrap();
-//! ```
+//! Evaluate expressions with [`Expr::value`] using a [`crate::Solution`] or a
+//! custom [`Evaluable`] context.
 
 use super::expression::{Array, Expr, ExprId};
+use super::shape::Shape;
 
 mod affine;
 mod broadcast;
@@ -48,69 +28,71 @@ use structural::{
     eval_diag, eval_hstack, eval_index, eval_promote, eval_reshape, eval_transpose, eval_vstack,
 };
 
-/// Trait for types that provide variable values (used for expression evaluation).
+/// Supplies variable values to [`Expr::value`].
 ///
-/// Implement this trait to allow `Expr::eval()` to look up variable values.
-/// The `Solution` type in `cvxrust::solver` implements this trait.
+/// [`crate::Solution`] implements this trait. A custom context can supply
+/// values without solving a problem. Store vectors as column matrices.
 pub trait Evaluable {
-    /// Get the value of a variable by its ID.
+    /// Borrow the value of a variable, or return `None` if it is unavailable.
     fn get_variable_value(&self, id: ExprId) -> Option<&Array>;
 }
 
+// A vector of length n and an n x 1 matrix have the same storage dimensions.
+fn check_shape(array: &Array, expected: &Shape) -> crate::Result<()> {
+    let dimensions = match array {
+        Array::Scalar(_) => (1, 1),
+        Array::Dense(m) => m.shape(),
+        Array::Sparse(m) => (m.nrows(), m.ncols()),
+    };
+    if dimensions != (expected.rows(), expected.cols()) {
+        return Err(crate::CvxError::InvalidProblem(format!(
+            "Evaluated shape {} does not match expression shape {expected}",
+            array.shape()
+        )));
+    }
+    Ok(())
+}
+
 impl Expr {
-    /// Evaluate this expression given variable values from a solution.
+    /// Evaluate this expression at the variable values in `ctx`.
     ///
-    /// Evaluate any expression after solving a problem, as with CVXPY's
-    /// `expr.value` attribute.
+    /// The result is an owned [`Array`]. Use [`Array::as_scalar`] to extract
+    /// a single entry. Constants require no variable values. With a
+    /// [`crate::Solution`], check its status before treating the returned
+    /// iterate as optimal. Numerical results can include NaN and infinity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a required variable is missing, its dimensions
+    /// disagree with its declared shape, or an operation fails to evaluate.
     ///
     /// # Example
     ///
     /// ```
     /// use cvxrust::prelude::*;
-    ///
-    /// let x = variable(3);
-    /// let expr = norm2(&x);
-    ///
-    /// let solution = Problem::minimize(expr.clone())
-    ///     .subject_to([x.ge(1.0)])
-    ///     .solve()
-    ///     .unwrap();
-    ///
-    /// let arr = expr.eval(&solution).unwrap();
-    /// ```
-    /// Evaluate this expression, returning an `Array`.
-    ///
-    /// Panics if a variable in the expression is not present in `ctx`.
-    /// Use `eval()` for explicit error handling.
-    ///
-    /// The returned `Array` supports `[(row, col)]` indexing, matching the
-    /// ergonomics of the old `&solution[&x]` API:
-    ///
-    /// ```
-    /// use cvxrust::prelude::*;
-    ///
+    /// # fn main() -> Result<()> {
     /// let x = variable(2);
     /// let solution = Problem::minimize(sum(&x))
-    ///     .subject_to([x.ge(1.0)])
-    ///     .solve()
-    ///     .unwrap();
+    ///     .constraint(x.eq(constant_vec(vec![3.0, 4.0])))
+    ///     .solve()?;
     ///
-    /// let vals = x.value(&solution);
-    /// println!("{}", vals[(0, 0)]);
+    /// let point = x.value(&solution)?;
+    /// let length = norm2(&x).value(&solution)?.as_scalar()?;
+    /// assert!((point[(0, 0)] - 3.0).abs() < 1e-6);
+    /// assert!((length - 5.0).abs() < 1e-6);
+    /// # Ok(())
+    /// # }
     /// ```
-    pub fn value<E: Evaluable>(&self, ctx: &E) -> Array {
-        self.eval(ctx).expect("failed to evaluate expression")
-    }
-
-    /// Evaluate this expression, returning `Result<Array>`.
-    pub fn eval<E: Evaluable>(&self, ctx: &E) -> crate::Result<Array> {
+    pub fn value<E: Evaluable>(&self, ctx: &E) -> crate::Result<Array> {
         if let Expr::Variable(v) = self {
-            return ctx
-                .get_variable_value(v.id)
-                .cloned()
-                .ok_or_else(|| crate::CvxError::InvalidProblem("Variable not in solution".into()));
+            let value = ctx.get_variable_value(v.id).ok_or_else(|| {
+                let name = v.name.clone().unwrap_or_else(|| v.id.raw().to_string());
+                crate::CvxError::InvalidProblem(format!("Missing value for variable {name}"))
+            })?;
+            check_shape(value, &v.shape)?;
+            return Ok(value.clone());
         }
-        self.eval_with(|child| child.eval(ctx))
+        self.eval_with(|child| child.value(ctx))
     }
 
     /// Evaluate one node using the supplied operand values.
@@ -196,7 +178,7 @@ impl Expr {
                 Ok(eval_elementwise(evaluate(a)?, move |x| x.powf(p)))
             }
             Expr::Cumsum(a, axis) => eval_cumsum(evaluate(a)?, *axis),
-            Expr::Diag(a) => Ok(eval_diag(evaluate(a)?, &a.shape())),
+            Expr::Diag(a) => eval_diag(evaluate(a)?, &a.shape()),
         }
     }
 }

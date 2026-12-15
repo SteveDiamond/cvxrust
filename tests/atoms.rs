@@ -12,7 +12,7 @@ const TOL: f64 = 1e-4;
 // Exponential Cone Atoms
 
 #[test]
-fn test_exp_basic() {
+fn test_exp_basic() -> Result<()> {
     // minimize exp(x) s.t. x >= 0
     // Solution: x = 0, exp(0) = 1
     let x = variable(());
@@ -27,12 +27,13 @@ fn test_exp_basic() {
     let val = solution.value.unwrap();
     assert!((val - 1.0).abs() < TOL, "Expected 1.0, got {}", val);
 
-    let x_val = solution.value(&x);
+    let x_val = x.value(&solution)?.as_scalar()?;
     assert!(x_val.abs() < TOL, "Expected x=0, got {}", x_val);
+    Ok(())
 }
 
 #[test]
-fn test_exp_with_constraint() {
+fn test_exp_with_constraint() -> Result<()> {
     // maximize x s.t. exp(x) <= 5
     // exp(x) <= 5 means x <= log(5) ~= 1.609
     // Solution: x = log(5)
@@ -43,7 +44,7 @@ fn test_exp_with_constraint() {
         .expect("Should solve");
 
     assert_eq!(solution.status, SolveStatus::Optimal);
-    let x_val = solution.value(&x);
+    let x_val = x.value(&solution)?.as_scalar()?;
     let expected = 5.0_f64.ln();
     assert!(
         (x_val - expected).abs() < TOL,
@@ -51,6 +52,7 @@ fn test_exp_with_constraint() {
         expected,
         x_val
     );
+    Ok(())
 }
 
 #[test]
@@ -77,7 +79,7 @@ fn test_log_basic() {
 }
 
 #[test]
-fn test_log_concave() {
+fn test_log_concave() -> Result<()> {
     // minimize -log(x) s.t. 0.1 <= x <= 1
     // -log(x) is convex and decreasing, so minimum is at x = 1
     // Solution: x = 1, -log(1) = 0
@@ -90,8 +92,9 @@ fn test_log_concave() {
         .expect("Should solve");
 
     assert_eq!(solution.status, SolveStatus::Optimal);
-    let x_val = solution.value(&x);
+    let x_val = x.value(&solution)?.as_scalar()?;
     assert!((x_val - 1.0).abs() < TOL, "Expected x=1, got {}", x_val);
+    Ok(())
 }
 
 #[test]
@@ -114,7 +117,7 @@ fn test_entropy_basic() {
 // Power Cone Atoms
 
 #[test]
-fn test_power_p_half() {
+fn test_power_p_half() -> Result<()> {
     // minimize -sqrt(x) = -x^(0.5) s.t. x <= 4
     // Solution: x = 4, sqrt(4) = 2
     let x = variable(());
@@ -126,12 +129,13 @@ fn test_power_p_half() {
         .expect("Should solve");
 
     assert_eq!(solution.status, SolveStatus::Optimal);
-    let x_val = solution.value(&x);
+    let x_val = x.value(&solution)?.as_scalar()?;
     assert!((x_val - 4.0).abs() < TOL, "Expected x=4, got {}", x_val);
+    Ok(())
 }
 
 #[test]
-fn test_power_p_greater_than_1() {
+fn test_power_p_greater_than_1() -> Result<()> {
     // minimize x^3 s.t. x >= 1
     // Solution: x = 1, 1^3 = 1
     let x = variable(());
@@ -143,12 +147,13 @@ fn test_power_p_greater_than_1() {
         .expect("Should solve");
 
     assert_eq!(solution.status, SolveStatus::Optimal);
-    let x_val = solution.value(&x);
+    let x_val = x.value(&solution)?.as_scalar()?;
     assert!((x_val - 1.0).abs() < TOL, "Expected x=1, got {}", x_val);
+    Ok(())
 }
 
 #[test]
-fn test_power_p_less_than_1() {
+fn test_power_p_less_than_1() -> Result<()> {
     // maximize x^(0.3) s.t. x <= 8
     // Solution: x = 8, 8^(0.3) ~= 1.986
     let x = variable(());
@@ -160,8 +165,9 @@ fn test_power_p_less_than_1() {
         .expect("Should solve");
 
     assert_eq!(solution.status, SolveStatus::Optimal);
-    let x_val = solution.value(&x);
+    let x_val = x.value(&solution)?.as_scalar()?;
     assert!((x_val - 8.0).abs() < TOL, "Expected x=8, got {}", x_val);
+    Ok(())
 }
 
 #[test]
@@ -440,7 +446,7 @@ fn test_diag_dcp() {
 // Integration Tests
 
 #[test]
-fn test_logistic_regression_setup() {
+fn test_logistic_regression_setup() -> Result<()> {
     // Test that we can set up a logistic regression-like problem
     // Note: log(1 + exp(x)) is the softplus function, which IS convex,
     // but standard DCP composition rules can't verify this (log(convex) is unknown).
@@ -464,12 +470,13 @@ fn test_logistic_regression_setup() {
     assert_eq!(solution.status, SolveStatus::Optimal);
     // Minimum of exp(x) + x is at x where exp(x) + 1 = 0, i.e., never (always positive)
     // With constraint x >= -2, minimum is at x = -2
-    let x_val = solution.value(&x);
+    let x_val = x.value(&solution)?.as_scalar()?;
     assert!((x_val - (-2.0)).abs() < TOL, "Expected x=-2, got {}", x_val);
+    Ok(())
 }
 
 #[test]
-fn test_geometric_program_equivalent() {
+fn test_geometric_program_equivalent() -> Result<()> {
     // Test power cone with geometric programming
     // minimize x^2 * y^(-1) s.t. x >= 1, y >= 1
     // Can be written as minimize t where t >= x^2/y
@@ -487,6 +494,7 @@ fn test_geometric_program_equivalent() {
         .expect("Should solve");
 
     assert_eq!(solution.status, SolveStatus::Optimal);
-    let x_val = solution.value(&x);
+    let x_val = x.value(&solution)?.as_scalar()?;
     assert!((x_val - 1.0).abs() < TOL);
+    Ok(())
 }

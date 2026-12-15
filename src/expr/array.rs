@@ -55,8 +55,23 @@ impl Array {
         }
     }
 
-    /// Try to get as a scalar value.
-    pub fn as_scalar(&self) -> Option<f64> {
+    /// Extract the only entry of a scalar, length-one vector, or 1 x 1 matrix.
+    ///
+    /// An implicit entry in a sparse 1 x 1 matrix has value zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::CvxError::ShapeMismatch`] for empty arrays and arrays
+    /// with more than one entry.
+    pub fn as_scalar(&self) -> crate::Result<f64> {
+        self.scalar_entry()
+            .ok_or_else(|| crate::CvxError::ShapeMismatch {
+                expected: "exactly one entry".into(),
+                got: self.shape().to_string(),
+            })
+    }
+
+    pub(crate) fn scalar_entry(&self) -> Option<f64> {
         match self {
             Array::Scalar(v) => Some(*v),
             Array::Dense(m) if m.nrows() == 1 && m.ncols() == 1 => Some(m[(0, 0)]),
@@ -155,7 +170,7 @@ mod tests {
     #[test]
     fn test_array_scalar() {
         let arr = Array::Scalar(5.0);
-        assert_eq!(arr.as_scalar(), Some(5.0));
+        assert_abs_diff_eq!(arr.as_scalar().unwrap(), 5.0, epsilon = 1e-12);
         assert!(arr.is_nonneg());
         assert!(!arr.is_nonpos());
     }
@@ -182,12 +197,12 @@ mod tests {
             assert!(
                 Array::Dense(DMatrix::zeros(rows, cols))
                     .as_scalar()
-                    .is_none()
+                    .is_err()
             );
             assert!(
                 Array::Sparse(CscMatrix::zeros(rows, cols))
                     .as_scalar()
-                    .is_none()
+                    .is_err()
             );
         }
     }

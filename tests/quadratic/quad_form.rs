@@ -23,6 +23,7 @@ fn solve(problem: Problem, expected: f64) -> Solution {
         .objective
         .expr()
         .value(&solution)
+        .unwrap()
         .as_scalar()
         .unwrap();
     assert_close(reported, expected);
@@ -31,7 +32,7 @@ fn solve(problem: Problem, expected: f64) -> Solution {
 }
 
 fn assert_vector(x: &Expr, solution: &Solution, expected: &[f64]) {
-    let values = x.value(solution);
+    let values = x.value(solution).unwrap();
     for (row, &value) in expected.iter().enumerate() {
         assert_close(values[(row, 0)], value);
     }
@@ -75,7 +76,7 @@ fn quad_form_linear_maps_and_offsets() {
 }
 
 #[test]
-fn quad_form_cross_variable_terms() {
+fn quad_form_cross_variable_terms() -> Result<()> {
     let x = variable(());
     let y = variable(());
     let z = vstack(vec![&x + constant(1.0), &y - constant(1.0)]);
@@ -85,8 +86,9 @@ fn quad_form_cross_variable_terms() {
         Problem::minimize(quad_form(&z, &p) - 10.0 * sum(&z)).build(),
         -15.0,
     );
-    assert_close(solution.value(&x), 1.0);
-    assert_close(solution.value(&y), 2.0);
+    assert_close(x.value(&solution)?.as_scalar()?, 1.0);
+    assert_close(y.value(&solution)?.as_scalar()?, 2.0);
+    Ok(())
 }
 
 #[test]
@@ -102,23 +104,24 @@ fn quad_form_with_norm1_regularization() {
 }
 
 #[test]
-fn quad_form_scaling_sums_and_maximization() {
+fn quad_form_scaling_sums_and_maximization() -> Result<()> {
     let x = variable(());
     let q2 = quad_form(&x, &constant(2.0));
     let q3 = quad_form(&x, &constant_matrix(vec![3.0], 1, 1));
     let objective = &q2 * 2.0 + 3.0 * (&q3 / 3.0) - 14.0 * &x + constant(5.0);
     let solution = solve(Problem::minimize(objective.clone()).build(), -2.0);
-    assert_close(solution.value(&x), 1.0);
+    assert_close(x.value(&solution)?.as_scalar()?, 1.0);
     let solution = solve(Problem::maximize(-objective).build(), 2.0);
-    assert_close(solution.value(&x), 1.0);
+    assert_close(x.value(&solution)?.as_scalar()?, 1.0);
 
     let objective = quad_form(&x, &constant(-7.0)) + 14.0 * &x - constant(5.0);
     let solution = solve(Problem::maximize(objective).build(), 2.0);
-    assert_close(solution.value(&x), 1.0);
+    assert_close(x.value(&solution)?.as_scalar()?, 1.0);
+    Ok(())
 }
 
 #[test]
-fn quad_form_constraints_preserve_sign_and_duals() {
+fn quad_form_constraints_preserve_sign_and_duals() -> Result<()> {
     for sign in [1.0, -1.0] {
         let x = variable(2).nonneg();
         let residual = &x - constant_vec(vec![1.0, 1.0]);
@@ -134,16 +137,17 @@ fn quad_form_constraints_preserve_sign_and_duals() {
             1.5,
         );
         assert_vector(&x, &solution, &[1.5, 1.0]);
-        assert_close(q.value(&solution).as_scalar().unwrap(), sign);
+        assert_close(q.value(&solution)?.as_scalar()?, sign);
         assert_close(solution.constraint_dual(0).unwrap(), 0.0);
         assert_close(solution.constraint_dual(1).unwrap(), 0.25);
         assert_close(solution.constraint_dual(2).unwrap(), 0.0);
         assert!(solution.constraint_dual(3).is_none());
     }
+    Ok(())
 }
 
 #[test]
-fn quad_form_nondiagonal_affine_constraints() {
+fn quad_form_nondiagonal_affine_constraints() -> Result<()> {
     for sign in [1.0, -1.0] {
         let x = variable(());
         let y = variable(());
@@ -160,14 +164,18 @@ fn quad_form_nondiagonal_affine_constraints() {
             Problem::maximize(x.clone()).constraint(bound).build(),
             -1.0 + radius,
         );
-        assert_close(solution.value(&x), -1.0 + radius);
-        assert_close(solution.value(&y), 1.0 - 17.0 / (75.0 * radius));
-        assert_close(q.value(&solution).as_scalar().unwrap(), sign);
+        assert_close(x.value(&solution)?.as_scalar()?, -1.0 + radius);
+        assert_close(
+            y.value(&solution)?.as_scalar()?,
+            1.0 - 17.0 / (75.0 * radius),
+        );
+        assert_close(q.value(&solution)?.as_scalar()?, sign);
     }
+    Ok(())
 }
 
 #[test]
-fn quad_form_nested_nonlinear_objectives() {
+fn quad_form_nested_nonlinear_objectives() -> Result<()> {
     let x = variable(());
     let q = quad_form(&x, &constant_matrix(vec![2.0], 1, 1));
     let solution = solve(
@@ -176,7 +184,7 @@ fn quad_form_nested_nonlinear_objectives() {
             .build(),
         2.0,
     );
-    assert_close(solution.value(&x), 1.0);
+    assert_close(x.value(&solution)?.as_scalar()?, 1.0);
 
     let q = quad_form(&x, &constant_matrix(vec![-2.0], 1, 1));
     let solution = solve(
@@ -185,11 +193,12 @@ fn quad_form_nested_nonlinear_objectives() {
             .build(),
         2.5_f64.ln(),
     );
-    assert_close(solution.value(&x), 0.5);
+    assert_close(x.value(&solution)?.as_scalar()?, 0.5);
+    Ok(())
 }
 
 #[test]
-fn quad_form_scalar_and_dense_one_by_one() {
+fn quad_form_scalar_and_dense_one_by_one() -> Result<()> {
     for weight in [2.0, -2.0] {
         for p in [constant(weight), constant_matrix(vec![weight], 1, 1)] {
             let x = variable(());
@@ -200,7 +209,7 @@ fn quad_form_scalar_and_dense_one_by_one() {
                 Problem::maximize(q.clone())
             };
             let solution = solve(objective.constraint(x.ge(1.0)).build(), weight);
-            assert_close(solution.value(&x), 1.0);
+            assert_close(x.value(&solution)?.as_scalar()?, 1.0);
 
             let bound = if weight > 0.0 { q.le(1.0) } else { q.ge(-1.0) };
             let radius = 1.0 / weight.abs().sqrt();
@@ -208,8 +217,8 @@ fn quad_form_scalar_and_dense_one_by_one() {
                 Problem::maximize(x.clone()).constraint(bound).build(),
                 radius,
             );
-            assert_close(solution.value(&x), radius);
-            assert_close(q.value(&solution).as_scalar().unwrap(), weight.signum());
+            assert_close(x.value(&solution)?.as_scalar()?, radius);
+            assert_close(q.value(&solution)?.as_scalar()?, weight.signum());
         }
     }
 
@@ -221,23 +230,25 @@ fn quad_form_scalar_and_dense_one_by_one() {
             .build(),
         2.0,
     );
-    assert_close(solution.value(&x), 2.0);
+    assert_close(x.value(&solution)?.as_scalar()?, 2.0);
     let solution = solve(
         Problem::minimize(max2(&q, &constant(1.0)))
             .constraint(x.eq(2.0))
             .build(),
         1.0,
     );
-    assert_close(solution.value(&x), 2.0);
+    assert_close(x.value(&solution)?.as_scalar()?, 2.0);
+    Ok(())
 }
 
 #[test]
-fn quad_form_preserves_declared_variable_domains() {
+fn quad_form_preserves_declared_variable_domains() -> Result<()> {
     for (x, offset) in [(variable(()).nonneg(), 1.0), (variable(()).nonpos(), -1.0)] {
         let q = quad_form(&(&x + constant(offset)), &constant(2.0));
         let solution = solve(Problem::minimize(q).build(), 2.0);
-        assert_close(solution.value(&x), 0.0);
+        assert_close(x.value(&solution)?.as_scalar()?, 0.0);
     }
+    Ok(())
 }
 
 #[test]

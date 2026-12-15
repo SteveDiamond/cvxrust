@@ -22,17 +22,12 @@ pub(super) fn broadcast_array(
     source: &Shape,
     target: &Shape,
 ) -> crate::Result<Array> {
-    let actual = array.shape();
-    if actual.rows() != source.rows() || actual.cols() != source.cols() {
-        return Err(crate::CvxError::InvalidProblem(format!(
-            "Evaluated shape {actual} does not match expression shape {source}"
-        )));
-    }
+    super::check_shape(&array, source)?;
     if source.rows() == target.rows() && source.cols() == target.cols() {
         return Ok(array);
     }
     if source.is_scalar_like() {
-        let value = array.as_scalar().ok_or_else(|| {
+        let value = array.scalar_entry().ok_or_else(|| {
             crate::CvxError::InvalidProblem("Cannot broadcast an empty array".into())
         })?;
         return Ok(Array::Dense(DMatrix::from_element(

@@ -7,7 +7,7 @@ use approx::assert_abs_diff_eq;
 use cvxrust::prelude::*;
 
 #[test]
-fn scaled_quadratics_preserve_small_quadratic_coefficients() {
+fn scaled_quadratics_preserve_small_quadratic_coefficients() -> Result<()> {
     for use_quad_form in [true, false] {
         let x = variable(());
         let argument = 1e-8 * &x;
@@ -23,18 +23,19 @@ fn scaled_quadratics_preserve_small_quadratic_coefficients() {
         let solution = problem.solve().unwrap();
 
         assert_eq!(solution.status, SolveStatus::Optimal);
-        assert_abs_diff_eq!(solution.value(&x), 1.0, epsilon = 1e-6);
+        assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 1.0, epsilon = 1e-6);
         assert_abs_diff_eq!(solution.value.unwrap(), -1.0, epsilon = 1e-8);
         assert_abs_diff_eq!(
-            objective.value(&solution).as_scalar().unwrap(),
+            objective.value(&solution)?.as_scalar()?,
             -1.0,
             epsilon = 1e-8
         );
     }
+    Ok(())
 }
 
 #[test]
-fn scaled_quadratics_preserve_small_linear_coefficients() {
+fn scaled_quadratics_preserve_small_linear_coefficients() -> Result<()> {
     for use_quad_form in [true, false] {
         let x = variable(());
         let argument = 1e-7 * &x - constant(1e-10);
@@ -48,12 +49,13 @@ fn scaled_quadratics_preserve_small_linear_coefficients() {
         let solution = problem.solve().unwrap();
 
         assert_eq!(solution.status, SolveStatus::Optimal);
-        assert_abs_diff_eq!(solution.value(&x), 1e-3, epsilon = 1e-8);
+        assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 1e-3, epsilon = 1e-8);
         assert_abs_diff_eq!(solution.value.unwrap(), 0.0, epsilon = 1e-10);
         assert_abs_diff_eq!(
-            objective.value(&solution).as_scalar().unwrap(),
+            objective.value(&solution)?.as_scalar()?,
             0.0,
             epsilon = 1e-10
         );
     }
+    Ok(())
 }

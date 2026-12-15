@@ -16,8 +16,8 @@ fn assert_cumsum_constraint_values(
 ) {
     assert_eq!(solution.status, SolveStatus::Optimal);
     assert_eq!(cumulative.shape(), output.shape());
-    let evaluated = cumulative.eval(solution).unwrap();
-    let solved = output.eval(solution).unwrap();
+    let evaluated = cumulative.value(solution).unwrap();
+    let solved = output.value(solution).unwrap();
     let rows = output.shape().rows();
     for (index, &expected) in expected.iter().enumerate() {
         let position = (index % rows, index / rows);
@@ -126,7 +126,7 @@ fn cumsum_constraints_preserve_affine_offsets_and_constants() {
 }
 
 #[test]
-fn cumsum_matrix_objective_finds_columnwise_optimizer() {
+fn cumsum_matrix_objective_finds_columnwise_optimizer() -> Result<()> {
     let x = variable((2, 2));
     let objective = sum(&cumsum(&x)) - select(&x, AxisIndex::Index(1), AxisIndex::Index(0));
     let solution = Problem::minimize(objective.clone())
@@ -142,19 +142,12 @@ fn cumsum_matrix_objective_finds_columnwise_optimizer() {
         assert!((solved[(index % 2, index / 2)] - expected).abs() < TOL);
     }
     assert!(solution.value.unwrap().abs() < TOL);
-    assert!(
-        objective
-            .eval(&solution)
-            .unwrap()
-            .as_scalar()
-            .unwrap()
-            .abs()
-            < TOL
-    );
+    assert!(objective.value(&solution)?.as_scalar()?.abs() < TOL);
+    Ok(())
 }
 
 #[test]
-fn diagonal_objectives_distinguish_vectors_and_matrices() {
+fn diagonal_objectives_distinguish_vectors_and_matrices() -> Result<()> {
     for (shape, entries, expected, scalar_diagonal) in [
         (Shape::scalar(), vec![2.0], 2.0, true),
         (Shape::vector(2), vec![2.0, 3.0], 5.0, false),
@@ -179,17 +172,15 @@ fn diagonal_objectives_distinguish_vectors_and_matrices() {
                 let solution = builder.constraint(x.eq(values.clone())).solve().unwrap();
                 assert_eq!(solution.status, SolveStatus::Optimal);
                 assert!((solution.value.unwrap() - expected).abs() < TOL);
-                assert!(
-                    (objective.eval(&solution).unwrap().as_scalar().unwrap() - expected).abs()
-                        < TOL
-                );
+                assert!((objective.value(&solution)?.as_scalar()? - expected).abs() < TOL);
             }
         }
     }
+    Ok(())
 }
 
 #[test]
-fn rectangular_trace_objectives() {
+fn rectangular_trace_objectives() -> Result<()> {
     for (rows, cols, expected) in [(2, 1, 2.0), (1, 2, 2.0), (2, 3, 4.0), (3, 2, 4.0)] {
         let x = variable((rows, cols));
         let objective = trace(&x);
@@ -202,11 +193,10 @@ fn rectangular_trace_objectives() {
             let solution = builder.constraint(x.eq(2.0)).solve().unwrap();
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert!((solution.value.unwrap() - expected).abs() < TOL);
-            assert!(
-                (objective.eval(&solution).unwrap().as_scalar().unwrap() - expected).abs() < TOL
-            );
+            assert!((objective.value(&solution)?.as_scalar()? - expected).abs() < TOL);
         }
     }
+    Ok(())
 }
 
 /// Sparse constants retain their entries during canonicalization.
@@ -453,7 +443,7 @@ fn test_index_slice_in_constraint() {
 }
 
 #[test]
-fn empty_slice_sums_preserve_fixed_variables() {
+fn empty_slice_sums_preserve_fixed_variables() -> Result<()> {
     use cvxrust::atoms::slice;
 
     let vector = variable(3);
@@ -474,12 +464,13 @@ fn empty_slice_sums_preserve_fixed_variables() {
             .unwrap();
         assert_eq!(solution.status, SolveStatus::Optimal);
         assert!(solution.value.unwrap().abs() < TOL);
-        assert_eq!(empty.value(&solution).size(), 0);
-        assert!(sum(&empty).value(&solution).as_scalar().unwrap().abs() < TOL);
+        assert_eq!(empty.value(&solution)?.size(), 0);
+        assert!(sum(&empty).value(&solution)?.as_scalar()?.abs() < TOL);
         let values = &solution[x];
         assert_eq!(values.shape(), (x.shape().rows(), x.shape().cols()));
         assert!(values.iter().all(|value| (value - 1.0).abs() < TOL));
     }
+    Ok(())
 }
 
 #[test]
@@ -540,7 +531,7 @@ fn empty_variables_preserve_shapes_on_recovery() {
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert!(solution.value.unwrap().abs() < TOL);
             assert_eq!(solution.primal.as_ref().unwrap().len(), 1);
-            let value = x.value(&solution);
+            let value = x.value(&solution).unwrap();
             assert_eq!(value.size(), 0);
             assert_eq!(value.shape().rows(), shape.rows());
             assert_eq!(value.shape().cols(), shape.cols());
@@ -558,7 +549,7 @@ fn empty_slice_sums_solve_without_explicit_constraints() {
         let solution = Problem::minimize(sum(&empty)).solve().unwrap();
         assert_eq!(solution.status, SolveStatus::Optimal);
         assert!(solution.value.unwrap().abs() < TOL);
-        assert_eq!(empty.value(&solution).size(), 0);
+        assert_eq!(empty.value(&solution).unwrap().size(), 0);
     }
 }
 

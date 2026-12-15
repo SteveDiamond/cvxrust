@@ -91,7 +91,7 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
     let in_domain = match expr {
         Expr::Log(_) => all_entries(&values[0], |x| x > 0.0),
         Expr::Entropy(_) => all_entries(&values[0], |x| x >= 0.0),
-        Expr::QuadOverLin(_, _) => values[1].as_scalar()? > 0.0,
+        Expr::QuadOverLin(_, _) => values[1].scalar_entry()? > 0.0,
         Expr::Power(_, p) => {
             let kind = PowerKind::classify(*p)?;
             all_entries(&values[0], |x| kind.contains(x))

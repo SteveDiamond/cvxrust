@@ -14,7 +14,7 @@ SPDX-License-Identifier: Apache-2.0
 
 use cvxrust::prelude::*;
 
-fn main() {
+fn main() -> Result<()> {
     println!("=== Quadratic Programming ===\n");
 
     // Problem: Find point closest to [3, 2] satisfying x_1 + x_2 = 4, x >= 0
@@ -33,16 +33,16 @@ fn main() {
     println!("Solving...");
     let solution = Problem::minimize(objective)
         .subject_to([constraint!((sum(&x)) == 4.0), constraint!(x >= 0.0)])
-        .solve()
-        .expect("Failed to solve");
+        .solve()?;
 
     println!("\nResults:");
     println!("  Status: {:?}", solution.status);
     println!("  Optimal value: {:.6}", solution.value.unwrap());
 
-    let x_vals = x.value(&solution);
+    let x_vals = x.value(&solution)?;
     println!("  x1 = {:.6}", x_vals[(0, 0)]);
     println!("  x2 = {:.6}", x_vals[(1, 0)]);
     println!("  Sum: {:.6}", x_vals[(0, 0)] + x_vals[(1, 0)]);
     println!("  Distance: {:.6}", solution.value.unwrap().sqrt());
+    Ok(())
 }

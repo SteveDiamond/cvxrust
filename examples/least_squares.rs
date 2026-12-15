@@ -13,7 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 
 use cvxrust::prelude::*;
 
-fn main() {
+fn main() -> Result<()> {
     println!("=== Least Squares Regression ===\n");
 
     // Fit a line y = w_0 + w_1*x to data
@@ -27,9 +27,7 @@ fn main() {
     let residual = matmul(&a, &w) - &b;
 
     println!("Solving unconstrained least squares...");
-    let solution = Problem::minimize(sum_squares(&residual))
-        .solve()
-        .expect("Failed to solve");
+    let solution = Problem::minimize(sum_squares(&residual)).solve()?;
 
     println!("\nUnconstrained Results:");
     println!("  Status: {:?}", solution.status);
@@ -37,7 +35,7 @@ fn main() {
 
     // Two equivalent ways to retrieve variable values:
     let w_vals = &solution[&w]; // index into solution directly
-    let w_vals2 = w.value(&solution); // call .value() on the variable
+    let w_vals2 = w.value(&solution)?; // call .value() on the variable
     println!(
         "  w0 (intercept) = {:.6} / {:.6}",
         w_vals[(0, 0)],
@@ -50,7 +48,7 @@ fn main() {
     );
 
     // Expression values: evaluate any sub-expression at the solution
-    let fitted = matmul(&a, &w).value(&solution);
+    let fitted = matmul(&a, &w).value(&solution)?;
     println!(
         "  Fitted values: [{:.2}, {:.2}, {:.2}, {:.2}, {:.2}]",
         fitted[(0, 0)],
@@ -68,14 +66,14 @@ fn main() {
 
     let solution2 = Problem::minimize(sum_squares(&residual2))
         .constraint(constraint!(w2 >= 0.0))
-        .solve()
-        .expect("Failed to solve");
+        .solve()?;
 
     println!("Constrained Results:");
     println!("  Status: {:?}", solution2.status);
     println!("  Optimal value: {:.6}", solution2.value.unwrap());
 
-    let w2_vals = w2.value(&solution2);
+    let w2_vals = w2.value(&solution2)?;
     println!("  w0 (intercept) = {:.6}", w2_vals[(0, 0)]);
     println!("  w1 (slope)     = {:.6}", w2_vals[(1, 0)]);
+    Ok(())
 }

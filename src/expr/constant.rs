@@ -149,7 +149,7 @@ mod tests {
     fn test_constant_scalar() {
         let c = constant(5.0);
         if let Expr::Constant(data) = &c {
-            assert_eq!(data.value.as_scalar(), Some(5.0));
+            assert!((data.value.as_scalar().unwrap() - 5.0).abs() < 1e-12);
         } else {
             panic!("Expected Constant");
         }

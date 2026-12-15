@@ -38,7 +38,7 @@ fn test_broadcast_rows_and_columns_into_empty_slices() {
                     .unwrap();
                 assert_eq!(solution.status, SolveStatus::Optimal);
                 assert!(solution.value.unwrap().abs() < TOL);
-                let value = expression.eval(&solution).unwrap();
+                let value = expression.value(&solution).unwrap();
                 assert_eq!(value.shape().rows(), empty.shape().rows());
                 assert_eq!(value.shape().cols(), empty.shape().cols());
                 assert_eq!(value.size(), 0);
@@ -93,7 +93,7 @@ fn test_row_affine_broadcasts_in_matrix_constraint() {
 
     assert!((sol.value.unwrap() - 12.0).abs() < TOL);
 
-    if let Array::Dense(x_vals) = x.value(&sol) {
+    if let Array::Dense(x_vals) = x.value(&sol).unwrap() {
         for i in 0..2 {
             assert!((x_vals[(i, 0)] - 1.0).abs() < TOL);
             assert!((x_vals[(i, 1)] - 2.0).abs() < TOL);
@@ -117,7 +117,7 @@ fn test_column_affine_broadcasts_in_matrix_constraint() {
 
     assert!((sol.value.unwrap() - 9.0).abs() < TOL);
 
-    if let Array::Dense(x_vals) = x.value(&sol) {
+    if let Array::Dense(x_vals) = x.value(&sol).unwrap() {
         for j in 0..3 {
             assert!((x_vals[(0, j)] - 1.0).abs() < TOL);
             assert!((x_vals[(1, j)] - 2.0).abs() < TOL);

@@ -12,7 +12,7 @@ use super::affine::arr_to_dense;
 use crate::expr::{IndexSpec, Shape};
 
 pub(super) fn eval_promote(a: Array, shape: &Shape) -> crate::Result<Array> {
-    let scalar = a.as_scalar().ok_or_else(|| {
+    let scalar = a.scalar_entry().ok_or_else(|| {
         crate::CvxError::InvalidProblem("Only scalar expressions can be promoted".into())
     })?;
     Ok(Array::Dense(DMatrix::from_element(
@@ -56,7 +56,7 @@ pub(super) fn eval_index(a: Array, spec: &IndexSpec) -> crate::Result<Array> {
         [Some((start, stop, step))] => {
             if *stop > nrows * ncols {
                 return Err(crate::CvxError::InvalidProblem(
-                    "Index out of bounds in eval".into(),
+                    "Index out of bounds during evaluation".into(),
                 ));
             }
             let indices: Vec<usize> = (*start..*stop).step_by(*step).collect();
@@ -84,7 +84,7 @@ pub(super) fn eval_index(a: Array, spec: &IndexSpec) -> crate::Result<Array> {
             };
             if row_range.iter().any(|&i| i >= nrows) || col_range.iter().any(|&i| i >= ncols) {
                 return Err(crate::CvxError::InvalidProblem(
-                    "Index out of bounds in eval".into(),
+                    "Index out of bounds during evaluation".into(),
                 ));
             }
             let row_drop = spec.drop_axes.first().copied().unwrap_or(false);
@@ -107,7 +107,7 @@ pub(super) fn eval_index(a: Array, spec: &IndexSpec) -> crate::Result<Array> {
             }
         }
         _ => Err(crate::CvxError::InvalidProblem(
-            "Unsupported index spec in eval".into(),
+            "Unsupported index spec during evaluation".into(),
         )),
     }
 }
@@ -154,22 +154,15 @@ pub(super) fn eval_transpose(a: Array) -> Array {
     }
 }
 
-pub(super) fn eval_diag(a: Array, shape: &Shape) -> Array {
+pub(super) fn eval_diag(a: Array, shape: &Shape) -> crate::Result<Array> {
+    super::check_shape(&a, shape)?;
     let m = arr_to_dense(a);
-    let (rows, cols) = (m.nrows(), m.ncols());
     if shape.is_vector() {
-        // Vector to diagonal matrix
-        let n = rows.max(cols);
-        let mut result = DMatrix::zeros(n, n);
-        for i in 0..n {
-            let v = if cols == 1 { m[(i, 0)] } else { m[(0, i)] };
-            result[(i, i)] = v;
-        }
-        Array::Dense(result)
+        Ok(Array::Dense(DMatrix::from_diagonal(&m.column(0))))
     } else {
         // Matrix to diagonal vector
-        let n = rows.min(cols);
+        let n = m.nrows().min(m.ncols());
         let data: Vec<f64> = (0..n).map(|i| m[(i, i)]).collect();
-        Array::Dense(DMatrix::from_vec(n, 1, data))
+        Ok(Array::Dense(DMatrix::from_vec(n, 1, data)))
     }
 }

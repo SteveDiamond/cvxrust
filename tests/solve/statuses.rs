@@ -27,7 +27,7 @@ fn limit_settings() -> [(Settings, SolveStatus); 2] {
 }
 
 #[test]
-fn optimal_inaccurate_retains_solution_values() {
+fn optimal_inaccurate_retains_solution_values() -> Result<()> {
     let x = variable(());
     let solution = Problem::minimize(x.clone())
         .subject_to([x.ge(1.0), x.le(2.0)])
@@ -42,12 +42,13 @@ fn optimal_inaccurate_retains_solution_values() {
 
     assert_eq!(solution.status, SolveStatus::OptimalInaccurate);
     assert!((solution.value.unwrap() - 1.0).abs() < 1e-5);
-    assert!((solution.value(&x) - 1.0).abs() < 1e-5);
+    assert!((x.value(&solution)?.as_scalar()? - 1.0).abs() < 1e-5);
     assert!((solution.constraint_dual(0).unwrap() - 1.0).abs() < 1e-5);
     assert!(solution.constraint_dual(1).unwrap().abs() < 1e-5);
     assert!(solution.constraint_dual(2).is_none());
     assert!(solution.iterations > 0);
     assert!(solution.solve_time.is_finite() && solution.solve_time >= 0.0);
+    Ok(())
 }
 
 #[test]
@@ -79,7 +80,7 @@ fn small_socp_returns_a_labeled_solution() {
 }
 
 #[test]
-fn limits_retain_iterates_with_objective_offsets_and_sense() {
+fn limits_retain_iterates_with_objective_offsets_and_sense() -> Result<()> {
     for (settings, expected_status) in limit_settings() {
         for maximize in [false, true] {
             let x = variable(());
@@ -95,7 +96,7 @@ fn limits_retain_iterates_with_objective_offsets_and_sense() {
                 .expect("a solver limit should return the current iterate");
 
             assert_eq!(solution.status, expected_status);
-            let primal = solution.value(&x);
+            let primal = x.value(&solution)?.as_scalar()?;
             let objective = solution.value.unwrap();
             assert!(primal.is_finite() && objective.is_finite());
             assert!((objective - (3.0 * primal + 7.0)).abs() < 1e-8);
@@ -105,10 +106,11 @@ fn limits_retain_iterates_with_objective_offsets_and_sense() {
             assert!(solution.solve_time.is_finite() && solution.solve_time >= 0.0);
         }
     }
+    Ok(())
 }
 
 #[test]
-fn limits_evaluate_original_nonlinear_objectives() {
+fn limits_evaluate_original_nonlinear_objectives() -> Result<()> {
     for (settings, expected_status) in limit_settings() {
         for sign in [1.0, -1.0] {
             let x = variable(()).nonneg();
@@ -125,7 +127,7 @@ fn limits_evaluate_original_nonlinear_objectives() {
                 .expect("a solver limit should return the current iterate");
 
             assert_eq!(solution.status, expected_status);
-            let primal = solution.try_value(&x).unwrap();
+            let primal = x.value(&solution)?.as_scalar()?;
             let expected = sign * (3.0 * primal + 1.0).hypot(4.0 * primal - 2.0) + 7.0;
             let reported = solution.value.unwrap();
             assert!(
@@ -139,6 +141,7 @@ fn limits_evaluate_original_nonlinear_objectives() {
             assert!(solution.solve_time.is_finite() && solution.solve_time >= 0.0);
         }
     }
+    Ok(())
 }
 
 #[test]

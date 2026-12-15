@@ -16,7 +16,7 @@ SPDX-License-Identifier: Apache-2.0
 
 use cvxrust::prelude::*;
 
-fn main() {
+fn main() -> Result<()> {
     println!("=== Portfolio Optimization ===\n");
 
     // 4 assets with different risk/return profiles
@@ -49,12 +49,11 @@ fn main() {
             constraint!((sum(&x)) == 1.0),
             constraint!(x >= 0.0),
         ])
-        .solve()
-        .expect("Failed to solve");
+        .solve()?;
 
     // Results
     println!("Optimal Portfolio:");
-    let portfolio = x.value(&solution);
+    let portfolio = x.value(&solution)?;
     let assets = ["A", "B", "C", "D"];
 
     for i in 0..4 {
@@ -62,7 +61,7 @@ fn main() {
     }
 
     // Expression values: evaluate return and risk directly
-    let actual_return = dot(&mu, &x).value(&solution).as_scalar().unwrap();
+    let actual_return = dot(&mu, &x).value(&solution)?.as_scalar()?;
     println!(
         "  Actual return (expression eval): {:.2}%",
         actual_return * 100.0
@@ -113,4 +112,5 @@ fn main() {
     }
 
     println!("\nHigher returns require accepting higher risk!");
+    Ok(())
 }

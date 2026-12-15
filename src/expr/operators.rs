@@ -252,7 +252,7 @@ fn div_exprs(lhs: Expr, rhs: Expr) -> Expr {
     );
     let shape = rhs.shape();
     let value = rhs
-        .eval(&ConstantContext)
+        .value(&ConstantContext)
         .expect("constant divisor must evaluate successfully");
     let reciprocal = match value {
         Array::Scalar(value) => constant(checked_reciprocal(value)),
@@ -361,17 +361,17 @@ mod tests {
             numerator.clone() / divisor.clone(),
         ] {
             assert_eq!(quotient.shape(), numerator.shape());
-            let values = quotient.eval(&ConstantContext).unwrap();
+            let values = quotient.value(&ConstantContext).unwrap();
             assert!((values[(0, 0)] - 2.0).abs() < 1e-12);
             assert!((values[(1, 0)] - 2.0).abs() < 1e-12);
         }
         for quotient in [&numerator / 2.0, numerator / 2.0] {
-            let values = quotient.eval(&ConstantContext).unwrap();
+            let values = quotient.value(&ConstantContext).unwrap();
             assert!((values[(0, 0)] - 2.0).abs() < 1e-12);
             assert!((values[(1, 0)] - 4.0).abs() < 1e-12);
         }
         for quotient in [8.0 / &divisor, 8.0 / divisor] {
-            let values = quotient.eval(&ConstantContext).unwrap();
+            let values = quotient.value(&ConstantContext).unwrap();
             assert!((values[(0, 0)] - 4.0).abs() < 1e-12);
             assert!((values[(1, 0)] - 2.0).abs() < 1e-12);
         }
@@ -382,7 +382,7 @@ mod tests {
         let divisor = reshape(&(constant_vec(vec![1.0, 3.0]) + constant(1.0)), 2);
         let quotient = constant(8.0) / divisor;
         assert_eq!(quotient.shape(), Shape::vector(2));
-        let values = quotient.eval(&ConstantContext).unwrap();
+        let values = quotient.value(&ConstantContext).unwrap();
         assert!((values[(0, 0)] - 4.0).abs() < 1e-12);
         assert!((values[(1, 0)] - 2.0).abs() < 1e-12);
     }

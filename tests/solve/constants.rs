@@ -17,6 +17,7 @@ fn assert_constant_solution(problem: &Problem, expected: f64) -> Solution {
             .objective
             .expr()
             .value(&solution)
+            .unwrap()
             .as_scalar()
             .unwrap(),
         expected,

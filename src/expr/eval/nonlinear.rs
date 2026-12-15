@@ -19,7 +19,7 @@ pub(super) fn eval_norm1(a: &Array) -> f64 {
 }
 
 pub(super) fn eval_norm2(a: &Array) -> f64 {
-    if let Some(value) = a.as_scalar() {
+    if let Some(value) = a.scalar_entry() {
         return value.abs();
     }
     match a {
@@ -30,7 +30,7 @@ pub(super) fn eval_norm2(a: &Array) -> f64 {
 }
 
 pub(super) fn eval_norminf(a: &Array) -> f64 {
-    if let Some(value) = a.as_scalar() {
+    if let Some(value) = a.scalar_entry() {
         return value.abs();
     }
     match a {
@@ -103,7 +103,7 @@ pub(super) fn eval_quad_form(x: Array, p: Array) -> crate::Result<Array> {
 
 pub(super) fn eval_quad_over_lin(x: Array, y: Array) -> crate::Result<Array> {
     let norm_sq = eval_norm2(&x).powi(2);
-    let y_val = y.as_scalar().ok_or_else(|| {
+    let y_val = y.scalar_entry().ok_or_else(|| {
         crate::CvxError::InvalidProblem("quad_over_lin: denominator must be scalar".into())
     })?;
     Ok(Array::Scalar(norm_sq / y_val))

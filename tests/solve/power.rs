@@ -27,7 +27,7 @@ fn assert_infeasible(problem: Problem) {
 }
 
 #[test]
-fn power_scalar_domains() {
+fn power_scalar_domains() -> Result<()> {
     let x = variable(());
     for p in [1.5, 3.0, 5.0] {
         assert_infeasible(
@@ -41,7 +41,7 @@ fn power_scalar_domains() {
                 .build(),
             2.0_f64.powf(p),
         );
-        assert_abs_diff_eq!(solution.value(&x), 2.0, epsilon = TOL);
+        assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 2.0, epsilon = TOL);
     }
 
     for p in [0.0, 1.0, 2.0, 4.0, 6.0, 8.0] {
@@ -51,8 +51,9 @@ fn power_scalar_domains() {
                 .build(),
             (-2.0_f64).powf(p),
         );
-        assert_abs_diff_eq!(solution.value(&x), -2.0, epsilon = TOL);
+        assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, -2.0, epsilon = TOL);
     }
+    Ok(())
 }
 
 #[test]
@@ -76,7 +77,7 @@ fn power_constant_domains_match_variable_domains() {
 }
 
 #[test]
-fn power_zero_boundary_and_negative_exponents() {
+fn power_zero_boundary_and_negative_exponents() -> Result<()> {
     let x = variable(());
     for p in [0.5, 1.5, 3.0] {
         let exact_zero = power(&constant(0.0), p);
@@ -96,7 +97,7 @@ fn power_zero_boundary_and_negative_exponents() {
         let solution = builder.constraint(x.eq(0.0)).solve().unwrap();
         assert_eq!(solution.status, SolveStatus::Optimal);
         // A solver iterate may cross zero within its feasibility tolerance.
-        assert_abs_diff_eq!(solution.value(&x), 0.0, epsilon = TOL);
+        assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 0.0, epsilon = TOL);
     }
     for p in [-0.5, -1.0, -2.0] {
         assert_optimal(
@@ -114,6 +115,7 @@ fn power_zero_boundary_and_negative_exponents() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -144,7 +146,7 @@ fn power_vector_and_matrix_values_preserve_shape() {
                     .build(),
                 values.iter().map(|value| value.powf(p)).sum(),
             );
-            let evaluated = expression.value(&solution);
+            let evaluated = expression.value(&solution).unwrap();
             for (i, value) in values.iter().enumerate() {
                 assert_abs_diff_eq!(
                     evaluated[(i % shape.rows(), i / shape.rows())],
@@ -216,23 +218,24 @@ fn power_composes_with_signed_convex_and_concave_inputs() {
 }
 
 #[test]
-fn power_composes_with_concave_nonnegative_domain_inputs() {
+fn power_composes_with_concave_nonnegative_domain_inputs() -> Result<()> {
     let x = variable(());
     let concave = constant(4.0) - power(&x, 2.0);
     let square_root = sqrt(&concave);
     let reciprocal = power(&concave, -1.0);
 
     let solution = assert_optimal(Problem::maximize(square_root.clone()).build(), 2.0);
-    assert_abs_diff_eq!(solution.value(&x), 0.0, epsilon = TOL);
+    assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 0.0, epsilon = TOL);
     let solution = assert_optimal(Problem::minimize(reciprocal.clone()).build(), 0.25);
-    assert_abs_diff_eq!(solution.value(&x), 0.0, epsilon = TOL);
+    assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 0.0, epsilon = TOL);
 
     assert_infeasible(Problem::maximize(square_root).constraint(x.eq(3.0)).build());
     assert_infeasible(Problem::minimize(reciprocal).constraint(x.eq(3.0)).build());
+    Ok(())
 }
 
 #[test]
-fn power_composes_with_logarithm() {
+fn power_composes_with_logarithm() -> Result<()> {
     let x = variable(());
     let square_root = sqrt(&log(&x));
     let reciprocal = power(&log(&x), -1.0);
@@ -244,17 +247,18 @@ fn power_composes_with_logarithm() {
             .build(),
         2.0_f64.sqrt(),
     );
-    assert_abs_diff_eq!(solution.value(&x), upper_bound, epsilon = TOL);
+    assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, upper_bound, epsilon = TOL);
     let solution = assert_optimal(
         Problem::minimize(reciprocal.clone())
             .constraint(x.le(upper_bound))
             .build(),
         0.5,
     );
-    assert_abs_diff_eq!(solution.value(&x), upper_bound, epsilon = TOL);
+    assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, upper_bound, epsilon = TOL);
 
     assert_infeasible(Problem::maximize(square_root).constraint(x.eq(0.5)).build());
     assert_infeasible(Problem::minimize(reciprocal).constraint(x.eq(0.5)).build());
+    Ok(())
 }
 
 #[test]
@@ -312,7 +316,7 @@ fn power_rejects_nonfinite_exponents() {
 }
 
 #[test]
-fn power_auxiliary_domains_preserve_explicit_constraint_duals() {
+fn power_auxiliary_domains_preserve_explicit_constraint_duals() -> Result<()> {
     let x = variable(());
     let y = variable(());
     let solution = assert_optimal(
@@ -321,10 +325,11 @@ fn power_auxiliary_domains_preserve_explicit_constraint_duals() {
             .build(),
         7.0,
     );
-    assert_abs_diff_eq!(solution.value(&x), 1.0, epsilon = TOL);
-    assert_abs_diff_eq!(solution.value(&y), 2.0, epsilon = TOL);
+    assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 1.0, epsilon = TOL);
+    assert_abs_diff_eq!(y.value(&solution)?.as_scalar()?, 2.0, epsilon = TOL);
     assert_abs_diff_eq!(solution.constraint_dual(0).unwrap(), 0.0, epsilon = TOL);
     assert_abs_diff_eq!(solution.constraint_dual(1).unwrap(), 3.0, epsilon = TOL);
     assert_abs_diff_eq!(solution.constraint_dual(2).unwrap(), -3.0, epsilon = TOL);
     assert!(solution.constraint_dual(3).is_none());
+    Ok(())
 }

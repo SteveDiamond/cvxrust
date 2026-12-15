@@ -14,7 +14,7 @@ SPDX-License-Identifier: Apache-2.0
 
 use cvxrust::prelude::*;
 
-fn main() {
+fn main() -> Result<()> {
     println!("=== Basic Linear Program ===\n");
 
     // Problem: Maximize profit = 3*x_1 + 2*x_2 + 5*x_3
@@ -44,16 +44,16 @@ fn main() {
     println!("Solving...");
     let solution = Problem::minimize(objective)
         .subject_to([constraint!((matmul(&a, &x)) <= b), constraint!(x >= 0.0)])
-        .solve()
-        .expect("Failed to solve");
+        .solve()?;
 
     // Display results
     println!("\nResults:");
     println!("  Status: {:?}", solution.status);
     println!("  Optimal profit: {:.4}", -solution.value.unwrap());
 
-    let x_vals = x.value(&solution);
+    let x_vals = x.value(&solution)?;
     println!("  x1 = {:.4}", x_vals[(0, 0)]);
     println!("  x2 = {:.4}", x_vals[(1, 0)]);
     println!("  x3 = {:.4}", x_vals[(2, 0)]);
+    Ok(())
 }

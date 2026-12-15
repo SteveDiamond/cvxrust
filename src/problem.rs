@@ -287,8 +287,8 @@ fn finish_solution(mut solution: Solution, objective: &Objective) -> Result<Solu
         | SolveStatus::MaxTime => {
             let value = objective
                 .expr()
-                .eval(&solution)?
-                .as_scalar()
+                .value(&solution)?
+                .scalar_entry()
                 .ok_or_else(|| {
                     CvxError::InvalidProblem(
                         "Objective evaluation must contain exactly one entry".into(),
@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn test_finish_solution_evaluates_original_objective() {
+    fn test_finish_solution_evaluates_original_objective() -> Result<()> {
         let x = variable(());
         let id = x.variable_id().unwrap();
         for status in [
@@ -433,20 +433,21 @@ mod tests {
                 solution.primal = Some([(id, Array::Scalar(3.0))].into());
                 solution.dual = Some(vec![0.5, 1.5]);
                 solution.constraint_rows = Some(vec![0..1, 1..2]);
-                let result = finish_solution(solution, &objective).unwrap();
+                let result = finish_solution(solution, &objective)?;
                 assert_eq!(result.status, status);
                 assert!((result.value.unwrap() - expected).abs() < 1e-12);
-                assert!((result.try_value(&x).unwrap() - 3.0).abs() < 1e-12);
+                assert!((x.value(&result)?.as_scalar()? - 3.0).abs() < 1e-12);
                 assert!((result.constraint_dual(0).unwrap() - 0.5).abs() < 1e-12);
                 assert!((result.constraint_dual(1).unwrap() - 1.5).abs() < 1e-12);
                 assert_eq!(result.iterations, 7);
                 assert!((result.solve_time - 0.25).abs() < 1e-12);
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn test_finish_solution_preserves_nonfinite_evaluation() {
+    fn test_finish_solution_preserves_nonfinite_evaluation() -> Result<()> {
         let x = variable(());
         let id = x.variable_id().unwrap();
         for status in [
@@ -462,9 +463,9 @@ mod tests {
                 ] {
                     let mut solution = solution_fixture(status, Some(99.0));
                     solution.primal = Some([(id, Array::Scalar(primal))].into());
-                    let result = finish_solution(solution, &objective).unwrap();
+                    let result = finish_solution(solution, &objective)?;
                     assert_eq!(result.status, status);
-                    assert!((result.try_value(&x).unwrap() - primal).abs() < 1e-12);
+                    assert!((x.value(&result)?.as_scalar()? - primal).abs() < 1e-12);
                     if primal == 0.0 {
                         assert_eq!(result.value, Some(at_zero));
                     } else {
@@ -473,6 +474,7 @@ mod tests {
                 }
             }
         }
+        Ok(())
     }
 
     #[test]
@@ -487,7 +489,7 @@ mod tests {
             SolveStatus::MaxTime,
         ] {
             let solution = solution_fixture(status, Some(99.0));
-            let expected = objective.expr().eval(&solution).unwrap_err();
+            let expected = objective.expr().value(&solution).unwrap_err();
             let actual = finish_solution(solution, &objective).unwrap_err();
             match (actual, expected) {
                 (CvxError::InvalidProblem(actual), CvxError::InvalidProblem(expected)) => {

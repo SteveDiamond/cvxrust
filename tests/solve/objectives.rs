@@ -44,7 +44,7 @@ fn objective_size_is_checked_before_dcp() {
 }
 
 #[test]
-fn scalar_objective_representations_preserve_values() {
+fn scalar_objective_representations_preserve_values() -> Result<()> {
     for value in [-3.0, 0.0, 2.0] {
         for objective in [
             constant(value),
@@ -86,13 +86,14 @@ fn scalar_objective_representations_preserve_values() {
             let solution = problem.solve().unwrap();
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert_abs_diff_eq!(solution.value.unwrap(), 13.0, epsilon = 1e-7);
-            assert_abs_diff_eq!(solution.try_value(&x).unwrap(), 2.0, epsilon = 1e-7);
+            assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 2.0, epsilon = 1e-7);
         }
     }
+    Ok(())
 }
 
 #[test]
-fn sparse_scalar_objectives_compose() {
+fn sparse_scalar_objectives_compose() -> Result<()> {
     let x = variable(2);
     let scalar = constant_sparse(csc_from_triplets(1, 1, vec![0], vec![0], vec![2.0]));
     for (objective, expected) in [
@@ -114,18 +115,13 @@ fn sparse_scalar_objectives_compose() {
             };
             assert_abs_diff_eq!(solution.value.unwrap(), expected, epsilon = 1e-7);
             assert_abs_diff_eq!(
-                problem
-                    .objective
-                    .expr()
-                    .eval(&solution)
-                    .unwrap()
-                    .as_scalar()
-                    .unwrap(),
+                problem.objective.expr().value(&solution)?.as_scalar()?,
                 expected,
                 epsilon = 1e-7
             );
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -239,7 +235,7 @@ fn vector_matrix_objectives_preserve_vector_results() {
             let solution = builder.constraint(constraint.clone()).solve().unwrap();
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert_abs_diff_eq!(solution.value.unwrap(), 10.0, epsilon = 1e-7);
-            let Array::Dense(values) = product.eval(&solution).unwrap() else {
+            let Array::Dense(values) = product.value(&solution).unwrap() else {
                 panic!("vector product must use column storage");
             };
             assert_eq!(values.shape(), (2, 1));

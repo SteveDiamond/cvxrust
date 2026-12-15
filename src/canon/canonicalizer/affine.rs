@@ -490,7 +490,7 @@ fn dense_sparse_matmul(dense: &DMatrix<f64>, sparse: &CscMatrix<f64>) -> CscMatr
 
 fn scalar_constant_value(expr: &Expr) -> Option<f64> {
     match expr {
-        Expr::Constant(c) => c.value.as_scalar(),
+        Expr::Constant(c) => c.value.scalar_entry(),
         Expr::Promote(a, _) => scalar_constant_value(a),
         _ => None,
     }
