@@ -188,14 +188,14 @@ fn test_eval_rejects_mismatched_variable_values() {
 #[test]
 fn test_eval_variable() {
     let (x, ctx) = make_var_scalar(3.0);
-    assert!((x.value(&ctx).unwrap()[(0, 0)] - 3.0).abs() < 1e-12);
+    assert_eq!(x.value(&ctx).unwrap()[(0, 0)].to_bits(), 3.0_f64.to_bits());
 }
 
 #[test]
 fn test_eval_constant() {
     let c = constant(5.0);
     let (_, ctx) = make_var_scalar(0.0);
-    assert!((c.value(&ctx).unwrap()[(0, 0)] - 5.0).abs() < 1e-12);
+    assert_eq!(c.value(&ctx).unwrap()[(0, 0)].to_bits(), 5.0_f64.to_bits());
 }
 
 #[test]
@@ -903,7 +903,7 @@ fn test_eval_matrix_scalar_select() -> Result<()> {
     let value = select(&x, AxisIndex::Index(1), AxisIndex::Index(2)).value(&ctx)?;
 
     assert!(matches!(value, Array::Scalar(_)));
-    assert!((value.as_scalar()? - 7.0).abs() < 1e-12);
+    assert_eq!(value.as_scalar()?.to_bits(), 7.0_f64.to_bits());
     Ok(())
 }
 

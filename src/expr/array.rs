@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn test_array_scalar() {
         let arr = Array::Scalar(5.0);
-        assert_abs_diff_eq!(arr.as_scalar().unwrap(), 5.0, epsilon = 1e-12);
+        assert_eq!(arr.as_scalar().unwrap().to_bits(), 5.0_f64.to_bits());
         assert!(arr.is_nonneg());
         assert!(!arr.is_nonpos());
     }
