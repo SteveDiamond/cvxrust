@@ -175,6 +175,17 @@ fn test_eval_direct_elementwise_rejects_mismatched_context_shape() {
 }
 
 #[test]
+fn test_eval_rejects_mismatched_variable_values() {
+    let x = variable(2);
+    for binding in [Array::Scalar(1.0), Array::Dense(DMatrix::zeros(1, 2))] {
+        let ctx = TestCtx(HashMap::from([(x.variable_id().unwrap(), binding)]));
+        for expr in [&x, &norm2(&x)] {
+            assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+        }
+    }
+}
+
+#[test]
 fn test_eval_variable() {
     let (x, ctx) = make_var_scalar(3.0);
     assert!((x.value(&ctx).unwrap()[(0, 0)] - 3.0).abs() < 1e-12);
@@ -315,9 +326,24 @@ fn test_eval_matmul_rejects_incompatible_shapes() {
 }
 
 #[test]
+fn test_eval_diag_rejects_mismatched_operand_shape() {
+    let ctx = TestCtx(HashMap::new());
+    // A flat index into a matrix yields one entry, but declares a row.
+    let operand = Expr::Index(
+        Arc::new(ones((2, 3))),
+        crate::expr::IndexSpec::element(vec![0]),
+    );
+    assert!(matches!(
+        diag(&operand).value(&ctx),
+        Err(CvxError::InvalidProblem(_))
+    ));
+}
+
+#[test]
 fn test_eval_diag_preserves_input_shape() {
     for (shape, entries, expected) in [
         (Shape::scalar(), vec![2.0], DMatrix::from_element(1, 1, 2.0)),
+        (Shape::vector(0), vec![], DMatrix::zeros(0, 0)),
         (
             Shape::vector(2),
             vec![2.0, 3.0],

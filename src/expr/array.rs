@@ -193,17 +193,21 @@ mod tests {
             0.0,
             epsilon = 1e-12
         );
+    }
+
+    #[test]
+    fn test_scalar_extraction_rejects_empty_and_multi_entry_arrays() {
         for (rows, cols) in [(0, 0), (0, 1), (1, 0), (1, 2), (2, 1), (2, 2)] {
-            assert!(
-                Array::Dense(DMatrix::zeros(rows, cols))
-                    .as_scalar()
-                    .is_err()
-            );
-            assert!(
-                Array::Sparse(CscMatrix::zeros(rows, cols))
-                    .as_scalar()
-                    .is_err()
-            );
+            for array in [
+                Array::Dense(DMatrix::zeros(rows, cols)),
+                Array::Sparse(CscMatrix::zeros(rows, cols)),
+            ] {
+                assert!(matches!(
+                    array.as_scalar(),
+                    Err(crate::CvxError::ShapeMismatch { got, .. })
+                        if got == array.shape().to_string()
+                ));
+            }
         }
     }
 

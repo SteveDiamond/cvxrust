@@ -128,7 +128,9 @@ fn limits_evaluate_original_nonlinear_objectives() -> Result<()> {
 
             assert_eq!(solution.status, expected_status);
             let primal = x.value(&solution)?.as_scalar()?;
-            let expected = sign * (3.0 * primal + 1.0).hypot(4.0 * primal - 2.0) + 7.0;
+            let norm = (3.0 * primal + 1.0).hypot(4.0 * primal - 2.0);
+            assert!((norm2(&z).value(&solution)?.as_scalar()? - norm).abs() < 1e-10);
+            let expected = sign * norm + 7.0;
             let reported = solution.value.unwrap();
             assert!(
                 (reported - expected).abs() < 1e-10,
@@ -165,8 +167,23 @@ fn limit_duals_skip_implicit_bounds_and_auxiliary_constraints() {
     }
 }
 
+fn assert_values_without_primal(solution: &Solution, x: &Expr) -> Result<()> {
+    assert!(solution.primal.is_none());
+    assert!(solution.get_value(x.variable_id().unwrap()).is_none());
+    assert!(matches!(
+        x.value(solution),
+        Err(CvxError::InvalidProblem(_))
+    ));
+    assert!(matches!(
+        abs(x).value(solution),
+        Err(CvxError::InvalidProblem(_))
+    ));
+    assert!((constant(7.0).value(solution)?.as_scalar()? - 7.0).abs() < 1e-12);
+    Ok(())
+}
+
 #[test]
-fn infeasible_outcomes_have_infinity_with_the_objective_sense() {
+fn infeasible_outcomes_have_infinity_with_the_objective_sense() -> Result<()> {
     for maximize in [false, true] {
         let x = variable(());
         let builder = if maximize {
@@ -186,15 +203,15 @@ fn infeasible_outcomes_have_infinity_with_the_objective_sense() {
             f64::INFINITY
         };
         assert_eq!(solution.value, Some(expected));
-        assert!(solution.primal.is_none());
+        assert_values_without_primal(&solution, &x)?;
         assert!(solution.dual.is_none());
-        assert!(solution.get_value(x.variable_id().unwrap()).is_none());
         assert!(solution.constraint_dual(0).is_none());
     }
+    Ok(())
 }
 
 #[test]
-fn unbounded_outcomes_have_infinity_with_the_objective_sense() {
+fn unbounded_outcomes_have_infinity_with_the_objective_sense() -> Result<()> {
     for maximize in [false, true] {
         let x = variable(());
         let builder = if maximize {
@@ -213,9 +230,9 @@ fn unbounded_outcomes_have_infinity_with_the_objective_sense() {
             f64::NEG_INFINITY
         };
         assert_eq!(solution.value, Some(expected));
-        assert!(solution.primal.is_none());
+        assert_values_without_primal(&solution, &x)?;
         assert!(solution.dual.is_none());
-        assert!(solution.get_value(x.variable_id().unwrap()).is_none());
         assert!(solution.constraint_dual(0).is_none());
     }
+    Ok(())
 }

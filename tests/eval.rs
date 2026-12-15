@@ -35,6 +35,10 @@ fn test_value_vector_variable_indexing() -> Result<()> {
     let sol = Problem::minimize(sum(&x)).subject_to([x.ge(1.0)]).solve()?;
 
     let vals = x.value(&sol)?;
+    assert!(matches!(
+        vals.as_scalar(),
+        Err(CvxError::ShapeMismatch { .. })
+    ));
     // Index operator should behave like &solution[&x]
     let via_index = &sol[&x];
     assert!(approx(vals[(0, 0)], via_index[(0, 0)]));
@@ -68,6 +72,7 @@ fn test_singleton_slices_preserve_dense_values_after_solving() -> Result<()> {
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert!(approx(solution.value.unwrap(), expected_objective));
             let selected_value = selected.value(&solution)?;
+            assert!(approx(selected_value.as_scalar()?, 2.0));
             let Array::Dense(values) = selected_value else {
                 panic!("a slice must retain dense storage");
             };
@@ -254,7 +259,25 @@ fn test_value_propagates_missing_variable() -> Result<()> {
     let y = variable(());
     let sol = Problem::minimize(x.clone()).constraint(x.ge(1.0)).solve()?;
 
-    assert!(y.value(&sol).is_err());
+    for expr in [&x + &y, y] {
+        assert!(matches!(expr.value(&sol), Err(CvxError::InvalidProblem(_))));
+    }
+    Ok(())
+}
+
+#[test]
+fn test_value_uses_the_supplied_solution() -> Result<()> {
+    let x = variable(2);
+    let length = norm2(&x);
+    let first = Problem::minimize(sum(&x))
+        .constraint(x.eq(constant_vec(vec![3.0, 4.0])))
+        .solve()?;
+    let second = Problem::minimize(sum(&x))
+        .constraint(x.eq(constant_vec(vec![5.0, 12.0])))
+        .solve()?;
+
+    assert!(approx(length.value(&first)?.as_scalar()?, 5.0));
+    assert!(approx(length.value(&second)?.as_scalar()?, 13.0));
     Ok(())
 }
 
