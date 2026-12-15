@@ -340,6 +340,20 @@ fn test_eval_matmul_rejects_incompatible_shapes() {
 }
 
 #[test]
+fn test_eval_matmul_rejects_mismatched_outer_dimensions() {
+    let ctx = TestCtx(HashMap::new());
+    // The flat slice declares a 1 x 3 row but evaluates to a 1 x 1 matrix.
+    let row = Expr::Index(Arc::new(ones((2, 3))), crate::expr::IndexSpec::range(0, 1));
+    // The inner dimensions agree in both products. Only one operand is malformed.
+    for expr in [
+        matmul(&transpose(&row), &ones((1, 2))),
+        matmul(&ones((2, 1)), &row),
+    ] {
+        assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+    }
+}
+
+#[test]
 fn test_eval_rejects_mismatched_compound_operand_shape() {
     let (vector, ctx) = make_var_vec(vec![1.0, 2.0, 3.0]);
     // A flat index into a matrix yields one entry, but declares a row.
