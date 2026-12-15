@@ -18,9 +18,15 @@ pub(super) fn eval_norm1(a: &Array) -> f64 {
     }
 }
 
-// Return the sum of (x_i / scale)^2 and the scale separately so that a
-// quotient can apply its denominator before restoring the original scale.
-fn scaled_squares(a: &Array) -> (f64, f64) {
+// The sum of squares is (sum + residual) * scale^2. Keep the low bits
+// separate for division to avoid rounding the numerator twice.
+struct ScaledSquares {
+    sum: f64,
+    residual: f64,
+    scale: f64,
+}
+
+fn scaled_squares(a: &Array) -> ScaledSquares {
     let values = match a {
         Array::Scalar(v) => std::slice::from_ref(v),
         Array::Dense(m) => m.as_slice(),
@@ -30,12 +36,17 @@ fn scaled_squares(a: &Array) -> (f64, f64) {
     let mut largest = 0.0_f64;
     for &value in values {
         if value.is_nan() {
-            return (f64::NAN, 1.0);
+            largest = f64::NAN;
+            break;
         }
         largest = largest.max(value.abs());
     }
-    if largest == 0.0 || largest.is_infinite() {
-        return (largest, 1.0);
+    if largest == 0.0 || !largest.is_finite() {
+        return ScaledSquares {
+            sum: largest,
+            residual: 0.0,
+            scale: 1.0,
+        };
     }
 
     // Keep only the exponent to scale by an exact power of two.
@@ -56,20 +67,25 @@ fn scaled_squares(a: &Array) -> (f64, f64) {
         correction += error + x.mul_add(x, -square);
         sum = next;
     }
-    (sum + correction, scale)
+    let rounded = sum + correction;
+    ScaledSquares {
+        sum: rounded,
+        residual: (sum - rounded) + correction,
+        scale,
+    }
 }
 
 pub(super) fn eval_norm2(a: &Array) -> f64 {
     if let Some(value) = a.scalar_entry() {
         return value.abs();
     }
-    let (sum, scale) = scaled_squares(a);
-    scale * sum.sqrt()
+    let squares = scaled_squares(a);
+    squares.scale * squares.sum.sqrt()
 }
 
 pub(super) fn eval_sum_squares(a: &Array) -> f64 {
-    let (sum, scale) = scaled_squares(a);
-    sum * scale * scale
+    let squares = scaled_squares(a);
+    squares.sum * squares.scale * squares.scale
 }
 
 pub(super) fn eval_norminf(a: &Array) -> f64 {
@@ -150,7 +166,20 @@ pub(super) fn eval_quad_over_lin(x: Array, y: Array) -> crate::Result<Array> {
     let y_val = y.scalar_entry().ok_or_else(|| {
         crate::CvxError::InvalidProblem("quad_over_lin: denominator must be scalar".into())
     })?;
-    let (sum, scale) = scaled_squares(&x);
+    let ScaledSquares {
+        sum,
+        scale,
+        residual,
+    } = scaled_squares(&x);
+    // Apply the low bits and the division remainder in the same units.
+    let denominator = y_val / scale / scale;
+    if residual != 0.0 && denominator.is_normal() {
+        let quotient = sum / denominator;
+        if quotient.is_normal() {
+            let remainder = (-quotient).mul_add(denominator, sum) + residual;
+            return Ok(Array::Scalar(quotient + remainder / denominator));
+        }
+    }
     // Divide directly whenever the numerator is representable normally.
     // Otherwise distribute the scale to avoid overflow or underflow.
     let numerator = sum * scale * scale;

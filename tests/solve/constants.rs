@@ -108,6 +108,15 @@ fn exact_vector_norms_preserve_the_square_root_domain() {
 }
 
 #[test]
+fn identical_observations_have_zero_standard_deviation() {
+    let x = constant_vec(vec![0.79; 3]);
+    let mean = sum(&x) / 3.0;
+    let variance = quad_over_lin(&x, &constant(3.0)) - power(&mean, 2.0);
+    let problem = Problem::maximize(sqrt(&variance)).build();
+    assert_constant_solution(&problem, 0.0);
+}
+
+#[test]
 fn quadratic_ratios_with_a_unit_numerator_stay_finite() -> Result<()> {
     let denominator = f64::MIN_POSITIVE;
     for (count, entry) in [(1, 1.0), (4, 0.5), (16, 0.25), (64, 0.125)] {
