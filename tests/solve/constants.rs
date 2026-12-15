@@ -109,11 +109,14 @@ fn exact_vector_norms_preserve_the_square_root_domain() {
 
 #[test]
 fn identical_observations_have_zero_standard_deviation() {
-    let x = constant_vec(vec![0.79; 3]);
-    let mean = sum(&x) / 3.0;
-    let variance = quad_over_lin(&x, &constant(3.0)) - power(&mean, 2.0);
-    let problem = Problem::maximize(sqrt(&variance)).build();
-    assert_constant_solution(&problem, 0.0);
+    // The means are exact, but (1.2 / 0.8)^2 is just above a rounding midpoint.
+    for (value, n) in [(0.79, 3), (1.2 / 0.8, 8), (1.2 / 0.8, 11)] {
+        let x = constant_vec(vec![value; n]);
+        let mean = sum(&x) / n as f64;
+        let variance = quad_over_lin(&x, &constant(n as f64)) - power(&mean, 2.0);
+        let problem = Problem::maximize(sqrt(&variance)).build();
+        assert_constant_solution(&problem, 0.0);
+    }
 }
 
 #[test]

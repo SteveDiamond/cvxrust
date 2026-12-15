@@ -26,6 +26,17 @@ struct ScaledSquares {
     scale: f64,
 }
 
+// Return the rounded sum and its lost low bits (FastTwoSum).
+fn add_with_error(a: f64, b: f64) -> (f64, f64) {
+    let sum = a + b;
+    let error = if a.abs() >= b.abs() {
+        (a - sum) + b
+    } else {
+        (b - sum) + a
+    };
+    (sum, error)
+}
+
 fn scaled_squares(a: &Array) -> ScaledSquares {
     let values = match a {
         Array::Scalar(v) => std::slice::from_ref(v),
@@ -53,24 +64,25 @@ fn scaled_squares(a: &Array) -> ScaledSquares {
     let exponent = largest.to_bits() & f64::INFINITY.to_bits();
     let scale = f64::from_bits(exponent).max(f64::MIN_POSITIVE);
     let mut sum = 0.0;
-    let mut correction = 0.0;
+    // Keep product errors separate from the larger addition errors.
+    let mut addition_error = 0.0;
+    let mut product_error = 0.0;
     for &value in values {
         let x = value / scale;
         let square = x * x;
-        let next = sum + square;
-        // Recover roundoff from both the addition and the multiplication.
-        let error = if sum >= square {
-            (sum - next) + square
-        } else {
-            (square - next) + sum
-        };
-        correction += error + x.mul_add(x, -square);
+        let (next, error) = add_with_error(sum, square);
+        addition_error += error;
+        product_error += x.mul_add(x, -square);
         sum = next;
     }
-    let rounded = sum + correction;
+    // Keep the low bits of the correction until after rounding the sum.
+    // They can decide which side of a midpoint the quotient lies on.
+    let (sum, remainder) = add_with_error(sum, addition_error);
+    let (correction, tail) = add_with_error(remainder, product_error);
+    let (sum, residual) = add_with_error(sum, correction);
     ScaledSquares {
-        sum: rounded,
-        residual: (sum - rounded) + correction,
+        sum,
+        residual: residual + tail,
         scale,
     }
 }
