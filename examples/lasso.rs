@@ -74,12 +74,8 @@ fn main() -> Result<()> {
     assert!(value.is_finite());
 
     let x_vals = x.value(&solution)?;
-    println!("Coefficients:");
-    for i in 0..10 {
-        let val = x_vals[(i, 0)];
-        let marker = if val.abs() > 0.1 { " <--" } else { "" };
-        println!("  x{}: {:.6}{}", i + 1, val, marker);
-    }
+    let truth = x_true.value(&solution)?;
+    report_sparse_coefficients(&x_vals, &truth);
     println!("  Objective: {:.6}", value);
 
     // Evaluate the two terms in the objective.
@@ -102,13 +98,20 @@ fn main() -> Result<()> {
     assert!(value.is_finite());
 
     let x2_vals = x2.value(&solution2)?;
-    println!("Coefficients:");
-    for i in 0..10 {
-        let val = x2_vals[(i, 0)];
-        let marker = if val.abs() > 0.1 { " <--" } else { "" };
-        println!("  x{}: {:.6}{}", i + 1, val, marker);
-    }
+    report_sparse_coefficients(&x2_vals, &truth);
     println!("  Objective: {:.6}", value);
     println!("\nConclusion: LASSO identifies the sparse structure!");
     Ok(())
+}
+
+fn report_sparse_coefficients(coefficients: &Array, truth: &Array) {
+    println!("Coefficients:");
+    for i in 0..truth.size() {
+        let val = coefficients[(i, 0)];
+        assert!(val.is_finite());
+        let active = val.abs() > 0.1;
+        assert_eq!(active, truth[(i, 0)].abs() > 0.1, "feature {}", i + 1);
+        let marker = if active { " <--" } else { "" };
+        println!("  x{}: {:.6}{}", i + 1, val, marker);
+    }
 }

@@ -64,7 +64,7 @@ fn main() -> Result<()> {
     }
 
     let expected_return = dot(&mu, &x).value(&solution)?.as_scalar()?;
-    assert!(expected_return.is_finite());
+    assert!(expected_return.is_finite() && expected_return >= target_return - 1e-6);
     let std_dev = variance.sqrt();
     println!("\nPortfolio Statistics:");
     println!("  Expected return: {:.2}%", expected_return * 100.0);
@@ -103,7 +103,7 @@ fn main() -> Result<()> {
         let variance = sol.value.unwrap();
         assert!(variance.is_finite() && variance >= 0.0);
         let achieved = expected_return.value(&sol)?.as_scalar()?;
-        assert!(achieved.is_finite());
+        assert!(achieved.is_finite() && achieved >= target - 1e-6);
         let std = variance.sqrt();
         println!(
             "  Target: {:.1}%  Return: {:.2}%  Risk: {:.2}%",

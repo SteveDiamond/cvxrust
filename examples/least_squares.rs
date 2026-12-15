@@ -72,5 +72,11 @@ fn main() -> Result<()> {
     let w2_vals = w2.value(&solution2)?;
     println!("  w0 (intercept) = {:.6}", w2_vals[(0, 0)]);
     println!("  w1 (slope)     = {:.6}", w2_vals[(1, 0)]);
+
+    // The fitted line already satisfies the nonnegativity constraints.
+    for coefficients in [w_vals, w2_vals] {
+        assert!((coefficients[(0, 0)] - 1.17).abs() < 1e-5);
+        assert!((coefficients[(1, 0)] - 1.95).abs() < 1e-5);
+    }
     Ok(())
 }

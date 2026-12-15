@@ -51,13 +51,16 @@ fn main() -> Result<()> {
     println!("\nResults:");
     println!("  Status: {:?}", solution.status);
     assert_eq!(solution.status, SolveStatus::Optimal);
-    let objective = solution.value.unwrap();
-    assert!(objective.is_finite());
-    println!("  Optimal profit: {:.4}", -objective);
+    let profit = -solution.value.unwrap();
+    assert!((profit - 176.0).abs() < 1e-4);
+    println!("  Optimal profit: {profit:.4}");
 
+    // At the optimum, products 2 and 3 use up both resources.
     let x_vals = x.value(&solution)?;
-    println!("  x1 = {:.4}", x_vals[(0, 0)]);
-    println!("  x2 = {:.4}", x_vals[(1, 0)]);
-    println!("  x3 = {:.4}", x_vals[(2, 0)]);
+    for (i, expected) in [0.0, 28.0, 24.0].into_iter().enumerate() {
+        let quantity = x_vals[(i, 0)];
+        assert!((quantity - expected).abs() < 1e-4);
+        println!("  x{} = {quantity:.4}", i + 1);
+    }
     Ok(())
 }
