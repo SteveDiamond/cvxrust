@@ -34,7 +34,8 @@ fn main() -> Result<()> {
 
     // Coefficients
     let c = constant_vec(vec![3.0, 2.0, 5.0]);
-    let a = constant_matrix(vec![2.0, 1.0, 3.0, 1.0, 2.0, 1.0], 2, 3);
+    // Each column lists the two resource requirements for one product.
+    let a = constant_matrix(vec![2.0, 1.0, 1.0, 2.0, 3.0, 1.0], 2, 3);
     let b = constant_vec(vec![100.0, 80.0]);
 
     // Objective: maximize c^T x (minimize -c^T x)
