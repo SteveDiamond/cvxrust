@@ -200,6 +200,26 @@ fn test_eval_rejects_variables_with_more_than_two_axes() {
 }
 
 #[test]
+fn test_eval_rejects_targets_with_more_than_two_axes() {
+    let (x, ctx) = make_var_scalar(3.0);
+    for k in [0, 1, 2] {
+        let shape = vec![1, 1, k];
+        for expr in [
+            promote(&x, shape.clone()),
+            promote(&constant(3.0), shape.clone()),
+            reshape(&ones(k), shape.clone()),
+            ones(shape.clone()),
+            zeros(shape.clone()),
+        ] {
+            assert_eq!(expr.shape().dims(), shape);
+            for value in [expr.value(&ctx), sum(&expr).value(&ctx)] {
+                assert!(matches!(value, Err(CvxError::InvalidProblem(_))));
+            }
+        }
+    }
+}
+
+#[test]
 fn test_eval_variable() {
     let (x, ctx) = make_var_scalar(3.0);
     assert_eq!(x.value(&ctx).unwrap()[(0, 0)].to_bits(), 3.0_f64.to_bits());

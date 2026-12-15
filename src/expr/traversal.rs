@@ -3,27 +3,35 @@ Copyright 2026 CVXRust Authors
 SPDX-License-Identifier: Apache-2.0
 */
 
-//! Variable occurrence traversal shared by expression and problem queries.
+//! Expression traversal shared by expression and problem queries.
 
 use super::{Expr, VariableData};
 
 impl Expr {
-    /// Visit each variable occurrence in left-to-right expression order.
+    pub(crate) fn visit_variables(&self, visit: &mut impl FnMut(&VariableData)) {
+        self.visit(&mut |expr| {
+            if let Expr::Variable(v) = expr {
+                visit(v);
+            }
+        });
+    }
+
+    /// Visit each node in left-to-right expression order.
     ///
     /// Shared subexpressions and clones with the same ID are visited repeatedly
     /// so callers can observe all occurrence-specific metadata.
-    pub(crate) fn visit_variables(&self, visit: &mut impl FnMut(&VariableData)) {
+    pub(crate) fn visit(&self, visit: &mut impl FnMut(&Expr)) {
+        visit(self);
         match self {
-            Expr::Variable(v) => visit(v),
-            Expr::Constant(_) => {}
+            Expr::Variable(_) | Expr::Constant(_) => {}
 
             Expr::Add(a, b)
             | Expr::Mul(a, b)
             | Expr::MatMul(a, b)
             | Expr::QuadForm(a, b)
             | Expr::QuadOverLin(a, b) => {
-                a.visit_variables(visit);
-                b.visit_variables(visit);
+                a.visit(visit);
+                b.visit(visit);
             }
             Expr::Neg(a)
             | Expr::Promote(a, _)
@@ -45,14 +53,14 @@ impl Expr {
             | Expr::Power(a, _)
             | Expr::Cumsum(a, _)
             | Expr::Diag(a) => {
-                a.visit_variables(visit);
+                a.visit(visit);
             }
             Expr::VStack(exprs)
             | Expr::HStack(exprs)
             | Expr::Maximum(exprs)
             | Expr::Minimum(exprs) => {
                 for e in exprs {
-                    e.visit_variables(visit);
+                    e.visit(visit);
                 }
             }
         }

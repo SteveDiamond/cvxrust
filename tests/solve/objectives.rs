@@ -43,6 +43,47 @@ fn solve_rejects_variables_with_more_than_two_axes() {
 }
 
 #[test]
+fn solve_rejects_targets_with_more_than_two_axes() {
+    let x = variable(());
+    for expr in [
+        promote(&x, vec![1, 1, 2]),
+        promote(&constant(3.0), vec![1, 1, 2]),
+        reshape(&x, vec![1, 1, 1]),
+        ones(vec![1, 1, 2]),
+        zeros(vec![1, 1, 2]),
+    ] {
+        for problem in [
+            Problem::minimize(sum(&expr)).constraint(x.eq(3.0)),
+            Problem::minimize(x.clone()).constraint(sum(&expr).eq(3.0)),
+        ] {
+            assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+        }
+    }
+}
+
+#[test]
+fn solve_checks_each_variable_occurrence_before_deduplication() {
+    let x = variable(());
+    let mut other = x.clone();
+    let Expr::Variable(data) = &mut other else {
+        unreachable!()
+    };
+    data.shape = vec![1, 1, 2].into();
+
+    for problem in [
+        Problem::minimize(sum_axis(&other, 2)).constraint(x.eq(1.0)),
+        Problem::minimize(constant(0.0)).subject_to([sum(&other).eq(1.0), x.eq(1.0)]),
+    ] {
+        let problem = problem.build();
+        assert_eq!(
+            problem.variable_shapes(),
+            vec![(x.variable_id().unwrap(), Shape::scalar())]
+        );
+        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+    }
+}
+
+#[test]
 fn objective_size_is_checked_before_dcp() {
     for (shape, scalar) in [(Shape::scalar(), true), (Shape::vector(2), false)] {
         let problem = Problem::maximize(power(&variable(shape), 2.0)).build();

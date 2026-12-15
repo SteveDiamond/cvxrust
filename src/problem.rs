@@ -102,29 +102,30 @@ impl Problem {
 
     /// Get all variables with their shapes.
     pub fn variable_shapes(&self) -> Vec<(ExprId, Shape)> {
-        let mut var_shapes: std::collections::HashMap<ExprId, Shape> =
-            std::collections::HashMap::new();
+        self.collect_variable_shapes(|_| {})
+    }
 
-        // Collect from objective
-        Self::collect_variable_shapes(self.objective.expr(), &mut var_shapes);
-
-        // Collect from constraints
-        for c in &self.constraints {
-            for expr in c.expressions() {
-                Self::collect_variable_shapes(expr, &mut var_shapes);
+    /// Check every declared shape before retaining the last shape for each ID.
+    fn collect_variable_shapes(&self, mut check: impl FnMut(&Shape)) -> Vec<(ExprId, Shape)> {
+        let mut shapes = std::collections::HashMap::new();
+        let mut visit = |expr: &Expr| match expr {
+            Expr::Variable(v) => {
+                check(&v.shape);
+                shapes.insert(v.id, v.shape.clone());
+            }
+            Expr::Promote(_, shape) | Expr::Reshape(_, shape) => check(shape),
+            _ => {}
+        };
+        self.objective.expr().visit(&mut visit);
+        for constraint in &self.constraints {
+            for expr in constraint.expressions() {
+                expr.visit(&mut visit);
             }
         }
 
-        let mut result: Vec<_> = var_shapes.into_iter().collect();
+        let mut result: Vec<_> = shapes.into_iter().collect();
         result.sort_by_key(|(id, _)| id.raw());
         result
-    }
-
-    /// Collect variable shapes in expression order, retaining the last occurrence.
-    fn collect_variable_shapes(expr: &Expr, shapes: &mut std::collections::HashMap<ExprId, Shape>) {
-        expr.visit_variables(&mut |variable| {
-            shapes.insert(variable.id, variable.shape.clone());
-        });
     }
 
     /// Solve the problem with default settings.
@@ -152,7 +153,7 @@ impl Problem {
     ///
     /// Returns optimal, infeasible, unbounded, and limit outcomes as `Ok`, including
     /// reduced-accuracy outcomes. Inspect [`Solution::status`] for the termination
-    /// reason. Variables must be scalars, vectors, or matrices. The objective
+    /// reason. Expressions must be scalars, vectors, or matrices. The objective
     /// must contain exactly one entry. Validation, solver, and objective
     /// evaluation errors return `Err`.
     ///
@@ -165,10 +166,13 @@ impl Problem {
     /// opposite signs require the variable to be zero. Unused clones have no effect.
     /// Bound tracking is independent for each solve.
     pub fn solve_with(&self, settings: Settings) -> Result<Solution> {
-        let mut all_vars = self.variable_shapes();
-        for (_, shape) in &all_vars {
-            shape.validate_rank()?;
-        }
+        let mut ranks = Ok(());
+        let mut all_vars = self.collect_variable_shapes(|shape| {
+            if ranks.is_ok() {
+                ranks = shape.validate_rank();
+            }
+        });
+        ranks?;
 
         if self
             .objective

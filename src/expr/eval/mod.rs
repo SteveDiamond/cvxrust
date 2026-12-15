@@ -64,9 +64,9 @@ impl Expr {
     ///
     /// # Errors
     ///
-    /// Returns an error if a required variable is missing, has more than two
-    /// axes, or has a value with the wrong dimensions. Operations can also
-    /// return errors during evaluation.
+    /// Returns an error if a required variable is missing or has a value with
+    /// the wrong dimensions. Variables, promotions, and reshapes support at
+    /// most two axes. Operations can also return errors during evaluation.
     ///
     /// # Example
     ///
