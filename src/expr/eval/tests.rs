@@ -339,6 +339,8 @@ fn test_eval_rejects_mismatched_compound_operand_shape() {
             diag(&operand),
             matmul(&operand, &vector),
             matmul(&vector, &operand),
+            // Both evaluated operands are 1 x 1, so their inner dimensions agree.
+            matmul(&operand, &operand),
         ])
     {
         assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
