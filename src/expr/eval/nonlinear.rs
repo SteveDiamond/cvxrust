@@ -18,26 +18,44 @@ pub(super) fn eval_norm1(a: &Array) -> f64 {
     }
 }
 
-pub(super) fn eval_norm2(a: &Array) -> f64 {
+// Return the sum of (x_i / scale)^2 and the scale separately so that a
+// quotient can apply its denominator before restoring the original scale.
+fn scaled_squares(a: &Array) -> (f64, f64) {
     let values = match a {
-        Array::Scalar(v) => return v.abs(),
+        Array::Scalar(v) => std::slice::from_ref(v),
         Array::Dense(m) => m.as_slice(),
         Array::Sparse(m) => m.values(),
     };
 
-    // Scale before squaring to avoid overflow and underflow.
-    let mut scale = 0.0_f64;
-    for &value in values {
-        if value.is_nan() {
-            return f64::NAN;
-        }
-        scale = scale.max(value.abs());
+    // Keep exact sums of squares exact at domain boundaries.
+    let squared = values.iter().map(|x| x * x).sum::<f64>();
+    if squared.is_normal() || squared.is_nan() {
+        return (squared, 1.0);
     }
-    if scale == 0.0 || scale.is_infinite() {
-        return scale;
+
+    // Rescale only when the squares may have overflowed or underflowed.
+    let largest = values.iter().map(|x| x.abs()).fold(0.0, f64::max);
+    if largest == 0.0 || largest.is_infinite() {
+        return (squared, 1.0);
     }
+    // Keep only the exponent to scale by an exact power of two.
+    let exponent = largest.to_bits() & f64::INFINITY.to_bits();
+    let scale = f64::from_bits(exponent).max(f64::MIN_POSITIVE);
     let sum = values.iter().map(|x| (x / scale).powi(2)).sum::<f64>();
+    (sum, scale)
+}
+
+pub(super) fn eval_norm2(a: &Array) -> f64 {
+    if let Some(value) = a.scalar_entry() {
+        return value.abs();
+    }
+    let (sum, scale) = scaled_squares(a);
     scale * sum.sqrt()
+}
+
+pub(super) fn eval_sum_squares(a: &Array) -> f64 {
+    let (sum, scale) = scaled_squares(a);
+    sum * scale * scale
 }
 
 pub(super) fn eval_norminf(a: &Array) -> f64 {
@@ -115,9 +133,11 @@ pub(super) fn eval_quad_form(x: Array, p: Array) -> crate::Result<Array> {
 }
 
 pub(super) fn eval_quad_over_lin(x: Array, y: Array) -> crate::Result<Array> {
-    let norm_sq = eval_norm2(&x).powi(2);
     let y_val = y.scalar_entry().ok_or_else(|| {
         crate::CvxError::InvalidProblem("quad_over_lin: denominator must be scalar".into())
     })?;
-    Ok(Array::Scalar(norm_sq / y_val))
+    let (sum, scale) = scaled_squares(&x);
+    // Divide by the scaled denominator before restoring the other factor.
+    let quotient = (sum / (y_val / scale)) * scale;
+    Ok(Array::Scalar(quotient))
 }

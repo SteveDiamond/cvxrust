@@ -22,7 +22,7 @@ use affine::{eval_add, eval_cumsum, eval_matmul, eval_mul, eval_neg, eval_sum, e
 pub(crate) use constant::{ConstantEvaluation, evaluate_constant};
 use nonlinear::{
     eval_elementwise, eval_maximum, eval_minimum, eval_norm1, eval_norm2, eval_norminf,
-    eval_quad_form, eval_quad_over_lin,
+    eval_quad_form, eval_quad_over_lin, eval_sum_squares,
 };
 use structural::{
     eval_diag, eval_hstack, eval_index, eval_promote, eval_reshape, eval_transpose, eval_vstack,
@@ -161,10 +161,7 @@ impl Expr {
                 let pv = evaluate(p)?;
                 eval_quad_form(xv, pv)
             }
-            Expr::SumSquares(a) => {
-                let av = evaluate(a)?;
-                Ok(Array::Scalar(eval_norm2(&av).powi(2)))
-            }
+            Expr::SumSquares(a) => Ok(Array::Scalar(eval_sum_squares(&evaluate(a)?))),
             Expr::QuadOverLin(x, y) => {
                 let xv = evaluate(x)?;
                 let yv = evaluate(y)?;

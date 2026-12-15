@@ -71,6 +71,47 @@ fn constant_objectives_preserve_offsets_and_sense() {
 }
 
 #[test]
+fn exact_vector_norms_preserve_the_square_root_domain() {
+    // 20^2 + 99^2 = 101^2. Rounding either residual below zero makes
+    // the square root infeasible during constant folding.
+    let x = constant_vec(vec![20.0, 99.0]);
+    for residual in [
+        norm2(&x) - constant(101.0),
+        sum_squares(&x) - constant(10201.0),
+    ] {
+        let problem = Problem::maximize(power(&residual, 0.5)).build();
+        assert_constant_solution(&problem, 0.0);
+    }
+}
+
+#[test]
+fn squared_norms_preserve_finite_objectives_at_extreme_scales() -> Result<()> {
+    let a = (f64::MAX / 2.0).sqrt();
+    let x = constant_vec(vec![a, a]);
+    let squared = Problem::minimize(sum_squares(&x)).solve()?;
+    assert_eq!(squared.status, SolveStatus::Optimal);
+    approx::assert_relative_eq!(squared.value.unwrap(), f64::MAX, max_relative = 1e-14);
+
+    for (numerator, denominator, expected) in [
+        (x, f64::MAX, 1.0),
+        (constant(-f64::MAX), f64::MAX, f64::MAX),
+        (constant_vec(vec![1e-200; 2]), 1e-200, 2e-200),
+        (constant_vec(vec![1e200; 2]), 1e200, 2e200),
+    ] {
+        let quotient = quad_over_lin(&numerator, &constant(denominator));
+        let solution = Problem::minimize(quotient.clone()).solve()?;
+        assert_eq!(solution.status, SolveStatus::Optimal);
+        for value in [
+            solution.value.unwrap(),
+            quotient.value(&solution)?.as_scalar()?,
+        ] {
+            approx::assert_relative_eq!(value, expected, epsilon = 0.0, max_relative = 1e-14);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn singleton_slice_norm_objectives_preserve_extreme_magnitudes() {
     for magnitude in [1e-200, 1e200] {
         let x = reshape(&constant_vec(vec![-magnitude, 0.0]), 2);
