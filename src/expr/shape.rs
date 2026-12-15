@@ -72,7 +72,7 @@ impl Shape {
     /// This is used for CVXPY-style scalar promotion in broadcasting while
     /// preserving `is_scalar()` as the strict `()` shape check.
     pub fn is_scalar_like(&self) -> bool {
-        self.size() == 1
+        self.0.iter().all(|&dim| dim == 1)
     }
 
     /// Check if this is a vector.

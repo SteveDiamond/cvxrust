@@ -13,6 +13,7 @@ use std::sync::Arc;
 fn objectives_require_exactly_one_entry() {
     for objective in [
         variable(2),
+        variable((usize::MAX, usize::MAX)),
         constant_vec(vec![1.0, 2.0]),
         constant_matrix(vec![1.0, 2.0], 1, 2),
         constant_matrix(vec![1.0; 4], 2, 2),
@@ -111,6 +112,17 @@ fn shared_variable_ids_require_matching_storage_dimensions() -> Result<()> {
     assert_eq!(solution.status, SolveStatus::Optimal);
     assert_abs_diff_eq!(solution.value.unwrap(), 2.0, epsilon = 1e-7);
     Ok(())
+}
+
+#[test]
+fn objective_size_is_checked_before_collecting_its_variables() {
+    let expected = Problem::minimize(variable(2)).solve().unwrap_err();
+    // The promotion determines the output size independently of its input.
+    let invalid = variable(vec![1, 1, 2]);
+    let objective = promote(&sum(&invalid), 2);
+    let actual = Problem::minimize(objective).solve().unwrap_err();
+    assert!(matches!(actual, CvxError::InvalidProblem(_)));
+    assert_eq!(actual.to_string(), expected.to_string());
 }
 
 #[test]

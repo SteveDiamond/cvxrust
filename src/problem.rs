@@ -195,15 +195,15 @@ impl Problem {
     /// opposite signs require the variable to be zero. Unused clones have no effect.
     /// Bound tracking is independent for each solve.
     pub fn solve_with(&self, settings: Settings) -> Result<Solution> {
-        let mut shapes = VariableShapes::new();
         let objective = self.objective.expr();
-        check_and_collect_shapes(objective, &mut shapes)?;
-        if objective.shape().dims().iter().any(|&dim| dim != 1) {
+        if !objective.try_shape()?.is_scalar_like() {
             return Err(CvxError::InvalidProblem(
                 "Objective must contain exactly one entry".into(),
             ));
         }
 
+        let mut shapes = VariableShapes::new();
+        check_and_collect_shapes(objective, &mut shapes)?;
         for expr in self.constraint_expressions() {
             check_and_collect_shapes(expr, &mut shapes)?;
         }
