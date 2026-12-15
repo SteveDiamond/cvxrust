@@ -19,14 +19,25 @@ pub(super) fn eval_norm1(a: &Array) -> f64 {
 }
 
 pub(super) fn eval_norm2(a: &Array) -> f64 {
-    if let Some(value) = a.scalar_entry() {
-        return value.abs();
+    let values = match a {
+        Array::Scalar(v) => return v.abs(),
+        Array::Dense(m) => m.as_slice(),
+        Array::Sparse(m) => m.values(),
+    };
+
+    // Scale before squaring to avoid overflow and underflow.
+    let mut scale = 0.0_f64;
+    for &value in values {
+        if value.is_nan() {
+            return f64::NAN;
+        }
+        scale = scale.max(value.abs());
     }
-    match a {
-        Array::Scalar(v) => v.abs(),
-        Array::Dense(m) => m.iter().map(|x| x * x).sum::<f64>().sqrt(),
-        Array::Sparse(m) => m.values().iter().map(|x| x * x).sum::<f64>().sqrt(),
+    if scale == 0.0 || scale.is_infinite() {
+        return scale;
     }
+    let sum = values.iter().map(|x| (x / scale).powi(2)).sum::<f64>();
+    scale * sum.sqrt()
 }
 
 pub(super) fn eval_norminf(a: &Array) -> f64 {

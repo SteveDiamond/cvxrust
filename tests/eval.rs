@@ -3,8 +3,11 @@ Copyright 2026 CVXRust Authors
 SPDX-License-Identifier: Apache-2.0
 */
 
+use approx::assert_relative_eq;
 use cvxrust::atoms::slice;
 use cvxrust::prelude::*;
+use cvxrust::sparse::dense_to_csc;
+use nalgebra::DMatrix;
 
 const TOL: f64 = 1e-4;
 
@@ -212,6 +215,35 @@ fn test_value_norm2_matches_objective() -> Result<()> {
         "reported={reported}, eval={via_eval}"
     );
     assert!(approx(reported, 2f64.sqrt()));
+    Ok(())
+}
+
+#[test]
+fn test_value_norm2_dense_and_sparse_magnitudes() -> Result<()> {
+    let sol = Problem::minimize(constant(0.0)).solve()?;
+    assert_eq!(sol.status, SolveStatus::Optimal);
+
+    for (entries, expected) in [
+        (vec![], 0.0),
+        (vec![0.0, 0.0], 0.0),
+        (vec![3.0, 4.0], 5.0),
+        (vec![-3e200, 4e200], 5e200),
+        (vec![3e-200, -4e-200], 5e-200),
+        (vec![1e-200, 1e200], 1e200),
+        (vec![1.0, f64::NEG_INFINITY], f64::INFINITY),
+        (vec![f64::NAN, 1.0], f64::NAN),
+        (vec![f64::INFINITY, f64::NAN], f64::NAN),
+    ] {
+        let x = DMatrix::from_vec(entries.len(), 1, entries);
+        for input in [constant_sparse(dense_to_csc(&x)), constant_dmatrix(x)] {
+            let norm = norm2(&input).value(&sol)?.as_scalar()?;
+            if expected.is_nan() {
+                assert!(norm.is_nan());
+            } else {
+                assert_relative_eq!(norm, expected, epsilon = 0.0, max_relative = 1e-12);
+            }
+        }
+    }
     Ok(())
 }
 
