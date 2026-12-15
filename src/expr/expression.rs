@@ -281,7 +281,11 @@ impl Expr {
     /// Collect all variables in this expression.
     pub fn variables(&self) -> Vec<ExprId> {
         let mut vars = Vec::new();
-        self.visit_variables(&mut |variable| vars.push(variable.id));
+        self.visit(&mut |node| {
+            if let Some(id) = node.variable_id() {
+                vars.push(id);
+            }
+        });
         vars.sort_by_key(|id| id.0);
         vars.dedup();
         vars

@@ -5,23 +5,15 @@ SPDX-License-Identifier: Apache-2.0
 
 //! Expression traversal shared by expression and problem queries.
 
-use super::{Expr, VariableData};
+use super::Expr;
 
 impl Expr {
-    pub(crate) fn visit_variables(&self, visit: &mut impl FnMut(&VariableData)) {
-        self.visit(&mut |expr| {
-            if let Expr::Variable(v) = expr {
-                visit(v);
-            }
-        });
-    }
-
-    /// Visit each node in left-to-right expression order.
+    /// Call `on_node` on each expression before visiting its children from left to right.
     ///
     /// Shared subexpressions and clones with the same ID are visited repeatedly
     /// so callers can observe all occurrence-specific metadata.
-    pub(crate) fn visit(&self, visit: &mut impl FnMut(&Expr)) {
-        visit(self);
+    pub(crate) fn visit(&self, on_node: &mut impl FnMut(&Expr)) {
+        on_node(self);
         match self {
             Expr::Variable(_) | Expr::Constant(_) => {}
 
@@ -30,8 +22,8 @@ impl Expr {
             | Expr::MatMul(a, b)
             | Expr::QuadForm(a, b)
             | Expr::QuadOverLin(a, b) => {
-                a.visit(visit);
-                b.visit(visit);
+                a.visit(on_node);
+                b.visit(on_node);
             }
             Expr::Neg(a)
             | Expr::Promote(a, _)
@@ -53,14 +45,14 @@ impl Expr {
             | Expr::Power(a, _)
             | Expr::Cumsum(a, _)
             | Expr::Diag(a) => {
-                a.visit(visit);
+                a.visit(on_node);
             }
             Expr::VStack(exprs)
             | Expr::HStack(exprs)
             | Expr::Maximum(exprs)
             | Expr::Minimum(exprs) => {
                 for e in exprs {
-                    e.visit(visit);
+                    e.visit(on_node);
                 }
             }
         }
@@ -72,7 +64,20 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::atoms::{promote, sum};
     use crate::expr::{VariableExt, constant, variable};
+
+    #[test]
+    fn test_visit_calls_parent_before_children() {
+        let expr = sum(&promote(&constant(1.0), 3));
+        let mut nodes = Vec::new();
+        expr.visit(&mut |node| nodes.push(node.clone()));
+
+        assert!(matches!(
+            nodes.as_slice(),
+            [Expr::Sum(..), Expr::Promote(..), Expr::Constant(_)]
+        ));
+    }
 
     #[test]
     fn test_shared_variable_occurrences_preserve_order_and_metadata() {
@@ -90,8 +95,10 @@ mod tests {
         ]);
 
         let mut occurrences = Vec::new();
-        expr.visit_variables(&mut |variable| {
-            occurrences.push((variable.id, variable.nonneg, variable.nonpos));
+        expr.visit(&mut |node| {
+            if let Expr::Variable(variable) = node {
+                occurrences.push((variable.id, variable.nonneg, variable.nonpos));
+            }
         });
 
         assert_eq!(
