@@ -95,10 +95,11 @@ fn main() -> Result<()> {
     for &target in &[0.06, 0.08, 0.10, 0.12] {
         let y = variable(4);
         let risk_y = quad_form(&y, &sigma);
+        let expected_return = dot(&mu, &y);
 
         let sol = Problem::minimize(risk_y)
             .subject_to([
-                constraint!((dot(&mu, &y)) >= target),
+                constraint!(expected_return >= target),
                 constraint!((sum(&y)) == 1.0),
                 constraint!(y >= 0.0),
             ])
@@ -106,10 +107,13 @@ fn main() -> Result<()> {
         assert_eq!(sol.status, SolveStatus::Optimal, "target return {target}");
         let variance = sol.value.unwrap();
         assert!(variance.is_finite() && variance >= 0.0);
+        let achieved = expected_return.value(&sol)?.as_scalar()?;
+        assert!(achieved.is_finite());
         let std = variance.sqrt();
         println!(
-            "  Return: {:.1}%  →  Risk: {:.2}%",
+            "  Target: {:.1}%  Return: {:.2}%  Risk: {:.2}%",
             target * 100.0,
+            achieved * 100.0,
             std * 100.0
         );
     }
