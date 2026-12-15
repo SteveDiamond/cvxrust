@@ -186,6 +186,20 @@ fn test_eval_rejects_mismatched_variable_values() {
 }
 
 #[test]
+fn test_eval_rejects_variables_with_more_than_two_axes() {
+    for k in [0, 1, 2] {
+        let x = variable(vec![1, 1, k]);
+        let ctx = TestCtx(HashMap::from([(
+            x.variable_id().unwrap(),
+            Array::Scalar(3.0),
+        )]));
+        for expr in [&x, &sum(&x)] {
+            assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+        }
+    }
+}
+
+#[test]
 fn test_eval_variable() {
     let (x, ctx) = make_var_scalar(3.0);
     assert_eq!(x.value(&ctx).unwrap()[(0, 0)].to_bits(), 3.0_f64.to_bits());

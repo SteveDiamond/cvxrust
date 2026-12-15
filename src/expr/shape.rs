@@ -47,6 +47,16 @@ impl Shape {
         self.0.len()
     }
 
+    pub(crate) fn validate_rank(&self) -> crate::Result<()> {
+        if self.ndim() > 2 {
+            return Err(crate::CvxError::InvalidProblem(format!(
+                "Expected a scalar, vector, or matrix, got dimensions {:?}",
+                self.dims()
+            )));
+        }
+        Ok(())
+    }
+
     /// Get the dimensions as a slice.
     pub fn dims(&self) -> &[usize] {
         &self.0

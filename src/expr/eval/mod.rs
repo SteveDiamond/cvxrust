@@ -39,6 +39,7 @@ pub trait Evaluable {
 
 // A vector of length n and an n x 1 matrix have the same storage dimensions.
 fn check_shape(array: &Array, expected: &Shape) -> crate::Result<()> {
+    expected.validate_rank()?;
     let dimensions = match array {
         Array::Scalar(_) => (1, 1),
         Array::Dense(m) => m.shape(),
@@ -63,8 +64,9 @@ impl Expr {
     ///
     /// # Errors
     ///
-    /// Returns an error if a required variable is missing, its dimensions
-    /// disagree with its declared shape, or an operation fails to evaluate.
+    /// Returns an error if a required variable is missing, has more than two
+    /// axes, or has a value with the wrong dimensions. Operations can also
+    /// return errors during evaluation.
     ///
     /// # Example
     ///

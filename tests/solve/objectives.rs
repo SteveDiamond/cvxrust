@@ -31,6 +31,18 @@ fn objectives_require_exactly_one_entry() {
 }
 
 #[test]
+fn solve_rejects_variables_with_more_than_two_axes() {
+    let x = variable(vec![1, 1, 2]);
+    for problem in [
+        Problem::minimize(sum(&x)),
+        Problem::minimize(sum_axis(&x, 2)),
+        Problem::minimize(constant(0.0)).constraint(sum(&x).eq(1.0)),
+    ] {
+        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+    }
+}
+
+#[test]
 fn objective_size_is_checked_before_dcp() {
     for (shape, scalar) in [(Shape::scalar(), true), (Shape::vector(2), false)] {
         let problem = Problem::maximize(power(&variable(shape), 2.0)).build();

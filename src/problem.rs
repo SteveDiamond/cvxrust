@@ -152,8 +152,9 @@ impl Problem {
     ///
     /// Returns optimal, infeasible, unbounded, and limit outcomes as `Ok`, including
     /// reduced-accuracy outcomes. Inspect [`Solution::status`] for the termination
-    /// reason. The objective must contain exactly one entry. Validation, solver,
-    /// and objective-evaluation errors return `Err`.
+    /// reason. Variables must be scalars, vectors, or matrices. The objective
+    /// must contain exactly one entry. Validation, solver, and objective
+    /// evaluation errors return `Err`.
     ///
     /// With a returned iterate, [`Solution::value`] contains the original objective
     /// evaluated there, including any `NaN` or infinity produced by evaluation.
@@ -164,6 +165,11 @@ impl Problem {
     /// opposite signs require the variable to be zero. Unused clones have no effect.
     /// Bound tracking is independent for each solve.
     pub fn solve_with(&self, settings: Settings) -> Result<Solution> {
+        let mut all_vars = self.variable_shapes();
+        for (_, shape) in &all_vars {
+            shape.validate_rank()?;
+        }
+
         if self
             .objective
             .expr()
@@ -192,9 +198,6 @@ impl Problem {
         let mut domains = VariableDomains::default();
         let obj_canon = canonicalize(&obj_expr, true, &mut domains);
         let obj_quad = obj_canon.expr.into_quadratic();
-
-        // Collect all variables (original + auxiliary) with their shapes
-        let mut all_vars: Vec<(ExprId, Shape)> = self.variable_shapes().into_iter().collect();
 
         // Add auxiliary variables from objective canonicalization
         all_vars.extend(obj_canon.aux_vars);
