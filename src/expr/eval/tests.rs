@@ -641,6 +641,32 @@ fn test_eval_singleton_norm_inf_preserves_nan() -> Result<()> {
 }
 
 #[test]
+fn test_eval_matrix_norms_preserve_nonfinite_entries() -> Result<()> {
+    let ctx = TestCtx(HashMap::new());
+    for (first, last) in [
+        (f64::NAN, 3.0),
+        (f64::INFINITY, f64::NAN),
+        (1.0, f64::NEG_INFINITY),
+    ] {
+        let matrix = DMatrix::from_vec(2, 2, vec![first, 0.0, 2.0, last]);
+        for x in [
+            constant(matrix.clone()),
+            constant(crate::sparse::dense_to_csc(&matrix)),
+        ] {
+            for expr in [norm_inf(&x), norm(&x, 1.0), norm(&x, f64::INFINITY)] {
+                let value = expr.value(&ctx)?.as_scalar()?;
+                if first.is_nan() || last.is_nan() {
+                    assert!(value.is_nan());
+                } else {
+                    assert_eq!(value, f64::INFINITY);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn test_eval_norm1() -> Result<()> {
     let (x, ctx) = make_var_vec(vec![-1.0, 2.0, -3.0]);
     let expr = norm1(&x);
