@@ -129,17 +129,31 @@ fn scalar_objective_representations_preserve_values() -> Result<()> {
         assert_abs_diff_eq!(solution.value.unwrap(), 0.0, epsilon = 1e-7);
     }
 
-    for shape in [Shape::scalar(), Shape::vector(1), Shape::matrix(1, 1)] {
-        let x = variable(shape);
+    for (x, scalar) in [
+        (variable(()), true),
+        (variable(1), false),
+        (variable((1, 1)), false),
+    ] {
         let objective = 3.0 * &x + constant(7.0);
-        for problem in [
-            Problem::minimize(objective.clone()).subject_to([x.eq(2.0)]),
-            Problem::maximize(objective.clone()).subject_to([x.eq(2.0)]),
+        for (problem, expected_dual) in [
+            (Problem::minimize(objective.clone()), -3.0),
+            (Problem::maximize(objective), 3.0),
         ] {
-            let solution = problem.solve().unwrap();
+            let problem = problem.subject_to([x.eq(2.0)]);
+            let solution = problem.solve()?;
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert_abs_diff_eq!(solution.value.unwrap(), 13.0, epsilon = 1e-7);
+            let primal = solution.primal(x.id()).unwrap();
+            let dual = problem.constraints()[0].dual_value(&solution)?;
+            for value in [primal, dual] {
+                if scalar {
+                    assert!(matches!(value, Array::Scalar(_)));
+                } else {
+                    assert!(matches!(value, Array::Dense(m) if m.shape() == (1, 1)));
+                }
+            }
             assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 2.0, epsilon = 1e-7);
+            assert_abs_diff_eq!(dual.as_scalar()?, expected_dual, epsilon = 1e-7);
         }
     }
     Ok(())
