@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 //!
 //! Expressions form an immutable DAG (directed acyclic graph) using `Arc` for sharing.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -283,6 +284,7 @@ impl Expr {
     ) -> crate::Result<Shape> {
         type Combine = fn(&Shape, &Shape) -> crate::Result<Shape>;
         enum Pending<'a> {
+            Remember(ExprId),
             Right(&'a Expr, Combine),
             Combine(Shape, Combine),
             Sum(usize),
@@ -292,86 +294,100 @@ impl Expr {
             Matrix,
         }
 
+        // Memoize shared subexpressions within this query. A dimension lookup
+        // must never bypass the storage checks of a later evaluation.
+        let mut shared = HashMap::<ExprId, Shape>::new();
         let mut pending = Vec::new();
         let mut expr = self;
         'visit: loop {
-            let mut shape = match expr.kind() {
-                ExprKind::Variable(v) => v.shape.clone(),
-                ExprKind::Constant(c) => c.shape.clone(),
-                ExprKind::Promote(_, shape) | ExprKind::Reshape(_, shape) => shape.clone(),
-                ExprKind::Sum(_, None)
-                | ExprKind::Trace(_)
-                | ExprKind::Norm1(_)
-                | ExprKind::Norm2(_)
-                | ExprKind::NormInf(_)
-                | ExprKind::InducedNorm(..)
-                | ExprKind::QuadForm(_, _)
-                | ExprKind::SumSquares(_)
-                | ExprKind::QuadOverLin(_, _) => Shape::scalar(),
-                ExprKind::Neg(a)
-                | ExprKind::Abs(a)
-                | ExprKind::Pos(a)
-                | ExprKind::NegPart(a)
-                | ExprKind::Exp(a)
-                | ExprKind::Log(a)
-                | ExprKind::Entropy(a)
-                | ExprKind::Power(a, _)
-                | ExprKind::Cumsum(a, _) => {
-                    expr = a;
-                    continue;
+            let mut shape = if let Some(shape) = shared.get(&expr.id()) {
+                shape.clone()
+            } else {
+                if Arc::strong_count(&expr.0) > 1 && !expr.is_variable() && !expr.is_constant() {
+                    pending.push(Pending::Remember(expr.id()));
                 }
-                ExprKind::Add(a, b) | ExprKind::Mul(a, b) => {
-                    pending.push(Pending::Right(b, Shape::try_broadcast));
-                    expr = a;
-                    continue;
-                }
-                ExprKind::MatMul(a, b) => {
-                    pending.push(Pending::Right(b, matmul));
-                    expr = a;
-                    continue;
-                }
-                ExprKind::Sum(a, Some(axis)) => {
-                    pending.push(Pending::Sum(*axis));
-                    expr = a;
-                    continue;
-                }
-                ExprKind::Index(a, spec) => {
-                    pending.push(Pending::Index(spec));
-                    expr = a;
-                    continue;
-                }
-                ExprKind::Transpose(a) => {
-                    pending.push(Pending::Transpose);
-                    expr = a;
-                    continue;
-                }
-                ExprKind::Diag(a) => {
-                    pending.push(Pending::Diag);
-                    expr = a;
-                    continue;
-                }
-                ExprKind::VStack(exprs)
-                | ExprKind::HStack(exprs)
-                | ExprKind::Maximum(exprs)
-                | ExprKind::Minimum(exprs) => {
-                    if let Some((first, rest)) = exprs.split_first() {
-                        let combine: Combine = match expr.kind() {
-                            ExprKind::VStack(_) => Shape::try_vstack,
-                            ExprKind::HStack(_) => Shape::try_hstack,
-                            _ => Shape::try_broadcast,
-                        };
-                        pending.extend(rest.iter().rev().map(|e| Pending::Right(e, combine)));
-                        if matches!(expr.kind(), ExprKind::VStack(_) | ExprKind::HStack(_)) {
-                            pending.push(Pending::Matrix);
-                        }
-                        expr = first;
+                match expr.kind() {
+                    ExprKind::Variable(v) => v.shape.clone(),
+                    ExprKind::Constant(c) => c.shape.clone(),
+                    ExprKind::Promote(_, shape) | ExprKind::Reshape(_, shape) => shape.clone(),
+                    ExprKind::Sum(_, None)
+                    | ExprKind::Trace(_)
+                    | ExprKind::Norm1(_)
+                    | ExprKind::Norm2(_)
+                    | ExprKind::NormInf(_)
+                    | ExprKind::InducedNorm(..)
+                    | ExprKind::QuadForm(_, _)
+                    | ExprKind::SumSquares(_)
+                    | ExprKind::QuadOverLin(_, _) => Shape::scalar(),
+                    ExprKind::Neg(a)
+                    | ExprKind::Abs(a)
+                    | ExprKind::Pos(a)
+                    | ExprKind::NegPart(a)
+                    | ExprKind::Exp(a)
+                    | ExprKind::Log(a)
+                    | ExprKind::Entropy(a)
+                    | ExprKind::Power(a, _)
+                    | ExprKind::Cumsum(a, _) => {
+                        expr = a;
                         continue;
                     }
-                    Shape::scalar()
+                    ExprKind::Add(a, b) | ExprKind::Mul(a, b) => {
+                        pending.push(Pending::Right(b, Shape::try_broadcast));
+                        expr = a;
+                        continue;
+                    }
+                    ExprKind::MatMul(a, b) => {
+                        pending.push(Pending::Right(b, matmul));
+                        expr = a;
+                        continue;
+                    }
+                    ExprKind::Sum(a, Some(axis)) => {
+                        pending.push(Pending::Sum(*axis));
+                        expr = a;
+                        continue;
+                    }
+                    ExprKind::Index(a, spec) => {
+                        pending.push(Pending::Index(spec));
+                        expr = a;
+                        continue;
+                    }
+                    ExprKind::Transpose(a) => {
+                        pending.push(Pending::Transpose);
+                        expr = a;
+                        continue;
+                    }
+                    ExprKind::Diag(a) => {
+                        pending.push(Pending::Diag);
+                        expr = a;
+                        continue;
+                    }
+                    ExprKind::VStack(exprs)
+                    | ExprKind::HStack(exprs)
+                    | ExprKind::Maximum(exprs)
+                    | ExprKind::Minimum(exprs) => {
+                        if let Some((first, rest)) = exprs.split_first() {
+                            let combine: Combine = match expr.kind() {
+                                ExprKind::VStack(_) => Shape::try_vstack,
+                                ExprKind::HStack(_) => Shape::try_hstack,
+                                _ => Shape::try_broadcast,
+                            };
+                            pending.extend(rest.iter().rev().map(|e| Pending::Right(e, combine)));
+                            if matches!(expr.kind(), ExprKind::VStack(_) | ExprKind::HStack(_)) {
+                                pending.push(Pending::Matrix);
+                            }
+                            expr = first;
+                            continue;
+                        }
+                        Shape::scalar()
+                    }
                 }
             };
             while let Some(op) = pending.pop() {
                 shape = match op {
+                    Pending::Remember(id) => {
+                        shared.insert(id, shape.clone());
+                        shape
+                    }
                     Pending::Right(right, combine) => {
                         pending.push(Pending::Combine(shape, combine));
                         expr = right;
@@ -444,6 +460,17 @@ mod tests {
         let x = crate::expr::variable(());
         let sum = (0..400).fold(x.clone(), |acc, _| acc + &x);
         assert!(sum.shape().is_scalar());
+    }
+
+    #[test]
+    fn shared_matrix_products_have_linear_shape_traversal() {
+        use crate::prelude::{eye, matmul, norm2, variable};
+
+        let product = (0..64).fold(eye(1), |p, _| matmul(&p, &p));
+        assert!(norm2(&product).shape().is_scalar());
+        let x = variable((1, 1));
+        let shape = matmul(&x, &product).try_evaluation_shape().unwrap();
+        assert_eq!(shape, Shape::matrix(1, 1));
     }
 
     #[test]
