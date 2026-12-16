@@ -105,14 +105,15 @@ pub fn matmul(a: &Expr, b: &Expr) -> Expr {
     Expr::new(ExprKind::MatMul(a.clone(), b.clone()))
 }
 
-/// Dot product (inner product) of two vectors.
+/// Inner product of two vectors, returning a scalar.
+///
+/// With matrix operands, compute `a^T b` using the shape rules of [`matmul`].
 pub fn dot(a: &Expr, b: &Expr) -> Expr {
-    // dot(a, b) = sum(a * b) for element-wise product
-    // or a^T b for vector dot product
-    Expr::new(ExprKind::MatMul(
-        Expr::new(ExprKind::Transpose(a.clone())),
-        b.clone(),
-    ))
+    if a.try_shape().is_ok_and(|s| s.is_vector()) && b.try_shape().is_ok_and(|s| s.is_vector()) {
+        matmul(a, b)
+    } else {
+        matmul(&transpose(a), b)
+    }
 }
 
 /// Index into an expression.

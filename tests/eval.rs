@@ -90,6 +90,31 @@ fn test_singleton_slices_preserve_dense_values_after_solving() -> Result<()> {
 // affine expressions
 
 #[test]
+fn test_dot_returns_a_scalar_for_vectors() -> Result<()> {
+    let c = constant(vec![2.0, -3.0]);
+    let x = variable(2);
+    for product in [dot(&c, &x), dot(&x, &c)] {
+        assert_eq!(product.shape(), Shape::scalar());
+        let compiled = Problem::minimize(product.clone())
+            .subject_to([x.eq(vec![4.0, 5.0])])
+            .compile()?;
+        assert_relative_eq!(compiled.q(), &[2.0, -3.0][..], epsilon = TOL);
+        let solution = compiled.solve()?;
+        assert_eq!(solution.status, SolveStatus::Optimal);
+        assert!(approx(solution.value.unwrap(), -7.0));
+        let value = product.value(&solution)?;
+        assert!(matches!(value, Array::Scalar(_)));
+        assert!(approx(value.as_scalar()?, -7.0));
+    }
+
+    let column = reshape(&c, (2, 1));
+    assert_eq!(dot(&column, &x).shape(), Shape::vector(1));
+    assert_eq!(dot(&x, &column).shape(), Shape::matrix(1, 1));
+    assert_eq!(dot(&column, &column).shape(), Shape::matrix(1, 1));
+    Ok(())
+}
+
+#[test]
 fn test_value_affine_scale_and_shift() -> Result<()> {
     // minimize x  s.t.  x >= 3  => x^* = 3
     // expr = 2*x + 1  =>  value = 7
