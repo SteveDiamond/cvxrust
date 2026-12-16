@@ -56,6 +56,7 @@ fn empty_operands_cannot_hide_oversized_products() -> Result<()> {
     // Both operands have zero entries, but the product needs n^2 entries.
     let n = 1usize << (usize::BITS / 2);
     let constant_product = matmul(&zeros((n, 0)), &zeros((0, n)));
+    assert_eq!(constant_product.shape(), Shape::matrix(n, n));
     let context = Problem::minimize(constant(0.0)).solve()?;
     assert_eq!(context.status, SolveStatus::Optimal);
     assert!(matches!(
@@ -83,12 +84,18 @@ fn empty_products_cannot_hide_oversized_sparse_operands() -> Result<()> {
     let sparse = constant(nalgebra_sparse::CscMatrix::zeros(n, 2));
     let context = Problem::minimize(constant(0.0)).solve()?;
     assert_eq!(context.status, SolveStatus::Optimal);
-    for product in [
-        matmul(&zeros((0, n)), &sparse),
-        matmul(&sparse, &zeros((2, 0))),
-        matmul(&(-&sparse), &zeros((2, 0))),
-        dot(&sparse, &zeros((n, 0))),
+    for (product, shape) in [
+        (matmul(&zeros((0, n)), &sparse), (0, 2)),
+        (matmul(&sparse, &zeros((2, 0))), (n, 0)),
+        (matmul(&(-&sparse), &zeros((2, 0))), (n, 0)),
+        (dot(&sparse, &zeros((n, 0))), (2, 0)),
     ] {
+        assert_eq!(product.shape(), Shape::from(shape));
+        let constrained = Problem::minimize(constant(0.0)).subject_to([product.eq(0.0)]);
+        assert!(matches!(
+            constrained.compile(),
+            Err(CvxError::InvalidProblem(_))
+        ));
         assert!(matches!(
             product.value(&context),
             Err(CvxError::InvalidProblem(_))

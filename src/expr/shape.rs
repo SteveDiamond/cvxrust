@@ -176,11 +176,15 @@ impl Shape {
     }
 
     pub(crate) fn try_matmul(&self, other: &Shape) -> crate::Result<Shape> {
-        let shape = self.matmul(other).ok_or_else(|| {
+        self.matmul(other).ok_or_else(|| {
             crate::CvxError::InvalidProblem(format!(
                 "cannot matrix-multiply shapes {self} and {other}"
             ))
-        })?;
+        })
+    }
+
+    pub(crate) fn try_dense_matmul(&self, other: &Shape) -> crate::Result<Shape> {
+        let shape = self.try_matmul(other)?;
         // Evaluation materializes both operands even for an empty product.
         self.validate_storage()?;
         other.validate_storage()?;

@@ -268,6 +268,19 @@ impl Expr {
     // Only descend into operands needed for the output shape. Store unfinished
     // operations on the heap so a long sum does not consume a frame per term.
     pub(crate) fn try_shape(&self) -> crate::Result<Shape> {
+        self.infer_shape(Shape::try_matmul)
+    }
+
+    // Validate nested products before allocating either operand. Inspecting
+    // dimensions and constructing constraints do not require dense storage.
+    pub(super) fn try_evaluation_shape(&self) -> crate::Result<Shape> {
+        self.infer_shape(Shape::try_dense_matmul)
+    }
+
+    fn infer_shape(
+        &self,
+        matmul: fn(&Shape, &Shape) -> crate::Result<Shape>,
+    ) -> crate::Result<Shape> {
         type Combine = fn(&Shape, &Shape) -> crate::Result<Shape>;
         enum Pending<'a> {
             Right(&'a Expr, Combine),
@@ -313,7 +326,7 @@ impl Expr {
                     continue;
                 }
                 ExprKind::MatMul(a, b) => {
-                    pending.push(Pending::Right(b, Shape::try_matmul));
+                    pending.push(Pending::Right(b, matmul));
                     expr = a;
                     continue;
                 }

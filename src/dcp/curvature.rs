@@ -127,7 +127,7 @@ impl Expr {
             ExprKind::Add(a, b) => add_curvature(a.curvature(), b.curvature()),
             ExprKind::Neg(a) => a.curvature().negate(),
             // A scalar reduction can hide an incompatible product's dimensions.
-            ExprKind::MatMul(..) if self.try_shape().is_err() => Curvature::Unknown,
+            ExprKind::MatMul(..) if self.validate_result_storage().is_err() => Curvature::Unknown,
             ExprKind::Mul(a, b) | ExprKind::MatMul(a, b) => mul_curvature(a, b),
             ExprKind::Promote(a, _) => a.curvature(),
             ExprKind::Sum(a, _) => a.curvature(),

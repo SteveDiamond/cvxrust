@@ -124,11 +124,11 @@ impl Expr {
     // Do this before evaluating operands that may themselves need converting.
     pub(crate) fn validate_result_storage(&self) -> crate::Result<()> {
         match self.kind() {
-            ExprKind::MatMul(..) => self.try_shape().map(drop),
+            ExprKind::MatMul(..) => self.try_evaluation_shape().map(drop),
             ExprKind::Sum(_, Some(_))
             | ExprKind::VStack(_)
             | ExprKind::HStack(_)
-            | ExprKind::Diag(_) => self.try_shape()?.validate_storage(),
+            | ExprKind::Diag(_) => self.try_evaluation_shape()?.validate_storage(),
             _ => Ok(()),
         }
     }
