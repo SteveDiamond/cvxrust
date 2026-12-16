@@ -78,7 +78,6 @@ impl LinExpr {
     }
 
     /// Check if this is a constant (no variables).
-    #[cfg(test)]
     pub fn is_constant(&self) -> bool {
         self.coeffs.is_empty()
     }

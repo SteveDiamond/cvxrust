@@ -143,6 +143,13 @@ impl CanonContext<'_> {
         let cx = self.canonicalize_expr(x, false).as_linear().clone();
         let cx = self.flatten_lin(&cx);
         let cy = self.canonicalize_expr(y, false).as_linear().clone();
+        // The closed cone admits x = 0 at y = 0. Enforce the strict domain
+        // for known denominators even when the numerator contains variables.
+        if cy.is_constant() && cy.constant[(0, 0)] <= 0.0 {
+            self.constraints.push(ConeConstraint::Zero {
+                a: LinExpr::scalar(1.0),
+            });
+        }
         let (_, t) = self.new_nonneg_aux_var(Shape::scalar());
 
         let soc_t = t.add(&cy);

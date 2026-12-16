@@ -90,6 +90,18 @@ fn selected_constants_retain_domain_checks_after_discarding_overflow() {
 }
 
 #[test]
+fn quadratic_ratios_reject_known_nonpositive_denominators() {
+    let overflow = sum_squares(&constant(f64::MAX));
+    let zero = index(&vstack(vec![-overflow, constant(0.0)]), 1);
+    for denominator in [zero, constant(0.0), constant(-1.0)] {
+        let x = variable(());
+        let ratio = quad_over_lin(&x, &denominator);
+        assert_infeasible(Problem::minimize(ratio.clone()));
+        assert_infeasible(Problem::minimize(constant(1.0)).subject_to([ratio.le(1.0)]));
+    }
+}
+
+#[test]
 fn exact_vector_norms_preserve_the_square_root_domain() {
     let k = 12_345.0;
     let m = 15_000_001.0;
