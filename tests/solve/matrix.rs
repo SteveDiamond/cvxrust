@@ -30,6 +30,7 @@ fn invalid_domains_cannot_hide_incompatible_products() {
         Problem::minimize(sum(&product)),
         Problem::minimize(constant(0.0)).subject_to([Constraint::soc(constant(1.0), product)]),
     ] {
+        assert!(!problem.is_dcp());
         assert!(matches!(problem.validate(), Err(CvxError::NotDcp(_))));
         assert!(matches!(problem.compile(), Err(CvxError::NotDcp(_))));
         assert!(matches!(problem.solve(), Err(CvxError::NotDcp(_))));

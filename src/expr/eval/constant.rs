@@ -90,6 +90,8 @@ fn fold_node(expr: &Expr, mut values: Vec<Array>, invalid: bool) -> Option<Const
         None
     };
     if invalid {
+        // A domain violation can only represent infeasibility for a well-shaped expression.
+        expr.try_shape().ok()?;
         return Some(InvalidDomain);
     }
     if let Some(matrix) = corrected_matrix {
