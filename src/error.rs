@@ -31,7 +31,7 @@ pub enum CvxError {
     #[error("Problem is not DCP: {0}")]
     NotDcp(String),
 
-    /// Invalid settings, solver setup error, or invalid solver output.
+    /// Invalid settings or solver setup error.
     #[error("Solver error: {0}")]
     SolverError(String),
 

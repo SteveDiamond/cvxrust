@@ -55,39 +55,23 @@ pub struct Problem {
 
 type VariableShapes = HashMap<ExprId, Shape>;
 
-#[derive(Default)]
-struct ModelData {
-    shapes: VariableShapes,
-    positive_denominators: HashMap<ExprId, Expr>,
-}
-
 fn sorted_variables(shapes: VariableShapes) -> Vec<(ExprId, Shape)> {
     let mut variables: Vec<_> = shapes.into_iter().collect();
     variables.sort_by_key(|(id, _)| id.raw());
     variables
 }
 
-fn validate_expression(expr: &Expr, model: &mut ModelData) -> Result<()> {
+fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<()> {
     let mut pending = vec![(expr, false)];
     let mut required_folds = Vec::new();
     while let Some((node, inside_fold)) = pending.pop() {
         match node.kind() {
             ExprKind::Variable(v) => {
-                validate_variable_shape(&v.shape, model.shapes.insert(node.id(), v.shape.clone()))?;
+                validate_variable_shape(&v.shape, shapes.insert(node.id(), v.shape.clone()))?;
             }
             ExprKind::Constant(c) => c.shape.validate_storage()?,
             ExprKind::MatMul(a, b) => validate_matmul(a, b)?,
-            ExprKind::QuadOverLin(_, y) => {
-                validate_scalar(y, "quad_over_lin denominator")?;
-                // Capture the original expression before constant folding can
-                // replace the entire ratio or correct a nearly semidefinite form.
-                if !y.is_constant() {
-                    model
-                        .positive_denominators
-                        .entry(y.id())
-                        .or_insert_with(|| y.clone());
-                }
-            }
+            ExprKind::QuadOverLin(_, y) => validate_scalar(y, "quad_over_lin denominator")?,
             ExprKind::Promote(_, shape) | ExprKind::Reshape(_, shape) => {
                 shape.validate_storage()?
             }
@@ -250,23 +234,23 @@ impl Problem {
         sorted_variables(shapes)
     }
 
-    fn validate_model(&self) -> Result<ModelData> {
+    fn validated_variables(&self) -> Result<Vec<(ExprId, Shape)>> {
         let objective = self.objective.expr();
         validate_scalar(objective, "Objective")?;
-        let mut model = ModelData::default();
-        validate_expression(objective, &mut model)?;
+        let mut shapes = VariableShapes::new();
+        check_and_collect_shapes(objective, &mut shapes)?;
         for constraint in &self.constraints {
             if let ConstraintKind::SecondOrder { t, .. } = constraint.kind() {
                 validate_scalar(t, "Second-order cone bound")?;
             }
             for expr in constraint.expressions() {
-                validate_expression(expr, &mut model)?;
+                check_and_collect_shapes(expr, &mut shapes)?;
             }
         }
         if !self.is_dcp() {
             return Err(CvxError::NotDcp(self.dcp_violation_message()));
         }
-        Ok(model)
+        Ok(sorted_variables(shapes))
     }
 
     /// Validate the model and build a conic minimization problem without solving it.
@@ -284,7 +268,7 @@ impl Problem {
     /// for errors such as a nonscalar objective, nonfinite coefficients, or a
     /// nonfinite objective offset.
     pub fn compile(&self) -> Result<CompiledProblem> {
-        CompiledProblem::new(self, self.validate_model()?)
+        CompiledProblem::new(self, self.validated_variables()?)
     }
 
     /// Compile and solve the problem with default settings.
@@ -314,8 +298,6 @@ impl Problem {
     /// reduced-accuracy outcomes. Inspect [`Solution::status`] for the termination
     /// reason. Validation, solver setup, and objective evaluation errors
     /// return `Err`. A failed solver run returns [`CvxError::SolverTerminated`].
-    /// If a reported optimum violates the strict denominator domain of
-    /// [`quad_over_lin`](crate::quad_over_lin), this returns [`CvxError::SolverError`].
     ///
     /// [`Solution::value`] contains the original objective evaluated at the
     /// returned iterate, including any `NaN` or infinity produced by evaluation.

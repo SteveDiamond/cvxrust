@@ -68,11 +68,7 @@ fn eval_binary(
 
 // Keep pending operations on the heap. Apply each atom after evaluating its
 // operands from left to right, preserving the original grouping.
-pub(crate) fn eval_expression(
-    expr: &Expr,
-    ctx: &impl Evaluable,
-    known: impl Fn(ExprId) -> Option<Array>,
-) -> crate::Result<Array> {
+fn eval_expression<E: Evaluable>(expr: &Expr, ctx: &E) -> crate::Result<Array> {
     enum Step<'a> {
         Visit(&'a Expr, bool),
         Apply(&'a Expr, usize),
@@ -91,11 +87,7 @@ pub(crate) fn eval_expression(
     while let Some(step) = pending.pop() {
         let operand = match step {
             Visit(expr, needs_dense) => {
-                let value = match known(expr.id()) {
-                    Some(value) => Some(value),
-                    None => expr.leaf_value(ctx)?,
-                };
-                let Some(value) = value else {
+                let Some(value) = expr.leaf_value(ctx)? else {
                     expr.validate_result_storage()?;
                     pending.push(Apply(expr, results.len()));
                     let dense = constant::reduction_input(expr).is_none();
@@ -193,7 +185,7 @@ impl Expr {
     pub fn value<E: Evaluable>(&self, ctx: &E) -> crate::Result<Array> {
         match self.leaf_value(ctx)? {
             Some(value) => Ok(value),
-            None => eval_expression(self, ctx, |_| None),
+            None => eval_expression(self, ctx),
         }
     }
 
