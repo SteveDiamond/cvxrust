@@ -97,6 +97,20 @@ pub enum CanonExpr {
 }
 
 impl CanonExpr {
+    fn add(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Linear(a), Self::Linear(b)) => Self::Linear(a.add(&b)),
+            (a, b) => Self::Quadratic(a.into_quadratic().add(&b.into_quadratic())),
+        }
+    }
+
+    fn neg(self) -> Self {
+        match self {
+            Self::Linear(l) => Self::Linear(l.neg()),
+            Self::Quadratic(q) => Self::Quadratic(q.scale(-1.0)),
+        }
+    }
+
     /// Get as linear expression, panicking if quadratic.
     pub fn as_linear(&self) -> &LinExpr {
         match self {
@@ -183,34 +197,47 @@ impl<'a> CanonContext<'a> {
         (var_id, lin_var)
     }
 
-    /// Canonicalize an expression.
+    fn canonicalize_folded(&mut self, value: ConstantEvaluation, shape: Shape) -> CanonExpr {
+        let lin = match value {
+            ConstantEvaluation::Value(value) => self.canonicalize_constant(value, shape),
+            ConstantEvaluation::InvalidDomain => {
+                self.constraints.push(ConeConstraint::Zero {
+                    a: LinExpr::scalar(1.0),
+                });
+                LinExpr::zeros(shape)
+            }
+        };
+        CanonExpr::Linear(lin)
+    }
+
+    fn canonicalize_variable(
+        &mut self,
+        id: ExprId,
+        shape: Shape,
+        nonneg: bool,
+        nonpos: bool,
+    ) -> CanonExpr {
+        let lin = LinExpr::variable(id, shape);
+        if nonneg && self.domains.nonneg.insert(id) {
+            self.constraints
+                .push(ConeConstraint::Nonnegative { a: lin.clone() });
+        }
+        if nonpos && self.domains.nonpos.insert(id) {
+            self.constraints
+                .push(ConeConstraint::Nonnegative { a: lin.neg() });
+        }
+        CanonExpr::Linear(lin)
+    }
+
+    // Keep arithmetic and constraint temporaries out of the recursive frame.
     fn canonicalize_expr(&mut self, expr: &Expr, for_objective: bool) -> CanonExpr {
         if let Some(value) = evaluate_constant(expr) {
-            let shape = expr.shape();
-            let lin = match value {
-                ConstantEvaluation::Value(value) => self.canonicalize_constant(value, shape),
-                ConstantEvaluation::InvalidDomain => {
-                    self.constraints.push(ConeConstraint::Zero {
-                        a: LinExpr::scalar(1.0),
-                    });
-                    LinExpr::zeros(shape)
-                }
-            };
-            return CanonExpr::Linear(lin);
+            return self.canonicalize_folded(value, expr.shape());
         }
         match expr.kind() {
             // Leaves
             ExprKind::Variable(v) => {
-                let lin = LinExpr::variable(expr.id(), v.shape.clone());
-                if v.nonneg && self.domains.nonneg.insert(expr.id()) {
-                    self.constraints
-                        .push(ConeConstraint::Nonnegative { a: lin.clone() });
-                }
-                if v.nonpos && self.domains.nonpos.insert(expr.id()) {
-                    self.constraints
-                        .push(ConeConstraint::Nonnegative { a: lin.neg() });
-                }
-                CanonExpr::Linear(lin)
+                self.canonicalize_variable(expr.id(), v.shape.clone(), v.nonneg, v.nonpos)
             }
             ExprKind::Constant(c) => {
                 CanonExpr::Linear(self.canonicalize_constant(c.value.clone(), c.shape.clone()))
@@ -219,32 +246,10 @@ impl<'a> CanonContext<'a> {
             // Affine operations
             ExprKind::Add(a, b) => {
                 let (a, b) = broadcast_exprs(a.clone(), b.clone());
-                let ca = self.canonicalize_expr(&a, for_objective);
-                let cb = self.canonicalize_expr(&b, for_objective);
-                match (ca, cb) {
-                    (CanonExpr::Linear(la), CanonExpr::Linear(lb)) => {
-                        CanonExpr::Linear(la.add(&lb))
-                    }
-                    (CanonExpr::Quadratic(qa), CanonExpr::Linear(lb)) => {
-                        let qb = QuadExpr::from_linear(lb);
-                        CanonExpr::Quadratic(qa.add(&qb))
-                    }
-                    (CanonExpr::Linear(la), CanonExpr::Quadratic(qb)) => {
-                        let qa = QuadExpr::from_linear(la);
-                        CanonExpr::Quadratic(qa.add(&qb))
-                    }
-                    (CanonExpr::Quadratic(qa), CanonExpr::Quadratic(qb)) => {
-                        CanonExpr::Quadratic(qa.add(&qb))
-                    }
-                }
+                self.canonicalize_expr(&a, for_objective)
+                    .add(self.canonicalize_expr(&b, for_objective))
             }
-            ExprKind::Neg(a) => {
-                let ca = self.canonicalize_expr(a, for_objective);
-                match ca {
-                    CanonExpr::Linear(l) => CanonExpr::Linear(l.neg()),
-                    CanonExpr::Quadratic(q) => CanonExpr::Quadratic(q.scale(-1.0)),
-                }
-            }
+            ExprKind::Neg(a) => self.canonicalize_expr(a, for_objective).neg(),
             ExprKind::Mul(a, b) => self.canonicalize_mul(a, b, for_objective),
             ExprKind::Promote(a, shape) => self.canonicalize_promote(a, shape),
             ExprKind::MatMul(a, b) => self.canonicalize_matmul(a, b),

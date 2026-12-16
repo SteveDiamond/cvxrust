@@ -1086,16 +1086,30 @@ fn test_eval_exp_log() -> Result<()> {
 }
 
 #[test]
+fn addition_preserves_operand_grouping() -> Result<()> {
+    let (x, ctx) = make_var_scalar(1.0);
+    let large = constant(1e20);
+    let left = (&x + &large) + (-&large);
+    let right = &x + (&large + (-&large));
+    assert!(left.value(&ctx)?.as_scalar()?.abs() < 1e-12);
+    assert!((right.value(&ctx)?.as_scalar()? - 1.0).abs() < 1e-12);
+    Ok(())
+}
+
+#[test]
 fn test_eval_long_addition_chain() -> Result<()> {
     let (x, ctx) = make_var_scalar(2.0);
-    let objective = (0..110).fold(constant(0.0), |total, _| total + &x);
-    assert!((objective.value(&ctx)?.as_scalar()? - 220.0).abs() < 1e-12);
-
-    let solution = Problem::minimize(objective)
-        .subject_to([x.eq(1.0)])
-        .solve()?;
-    assert_eq!(solution.status, SolveStatus::Optimal);
-    assert!((solution.value.unwrap() - 110.0).abs() < 1e-6);
+    for objective in [
+        (0..400).fold(constant(0.0), |total, _| total + &x),
+        (0..400).fold(constant(0.0), |total, _| &x + total),
+    ] {
+        assert!((objective.value(&ctx)?.as_scalar()? - 800.0).abs() < 1e-12);
+        let problem = Problem::minimize(objective).subject_to([x.eq(1.0)]);
+        problem.validate()?;
+        let solution = problem.solve()?;
+        assert_eq!(solution.status, SolveStatus::Optimal);
+        assert!((solution.value.unwrap() - 400.0).abs() < 1e-6);
+    }
     Ok(())
 }
 

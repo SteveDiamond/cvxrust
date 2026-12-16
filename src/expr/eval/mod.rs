@@ -65,6 +65,38 @@ fn eval_binary(
     op(av, &a.try_shape()?, bv, &b.try_shape()?)
 }
 
+// Keep long sums off the call stack without reassociating floating-point additions.
+fn eval_additions<E: Evaluable>(mut expr: &Expr, ctx: &E) -> crate::Result<Array> {
+    enum Pending<'a> {
+        Right(&'a Expr),
+        Add(Array, Shape),
+    }
+
+    let mut pending = Vec::new();
+    'visit: loop {
+        while let ExprKind::Add(left, right) = expr.kind() {
+            pending.push(Pending::Right(right));
+            expr = left;
+        }
+        let mut value = expr.value(ctx)?;
+        let mut shape = expr.try_shape()?;
+        while let Some(step) = pending.pop() {
+            match step {
+                Pending::Right(right) => {
+                    pending.push(Pending::Add(value, shape));
+                    expr = right;
+                    continue 'visit;
+                }
+                Pending::Add(left, left_shape) => {
+                    value = eval_add(left, &left_shape, value, &shape)?;
+                    shape = left_shape.try_broadcast(&shape)?;
+                }
+            }
+        }
+        return Ok(value);
+    }
+}
+
 impl Expr {
     /// Evaluate this expression at the variable values in `ctx`.
     ///
@@ -107,6 +139,9 @@ impl Expr {
             })?;
             check_shape(value, &v.shape)?;
             return Ok(value.clone());
+        }
+        if matches!(self.kind(), ExprKind::Add(..)) {
+            return eval_additions(self, ctx);
         }
         self.eval_with(|child| child.value(ctx))
     }
