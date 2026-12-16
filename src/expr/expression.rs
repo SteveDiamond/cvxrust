@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 //!
 //! Expressions form an immutable DAG (directed acyclic graph) using `Arc` for sharing.
 
+use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -51,10 +52,9 @@ pub(crate) struct ConstantData {
 }
 
 /// An immutable mathematical expression. Clones share their data and ID.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Expr(Arc<Node>);
 
-#[derive(Debug)]
 struct Node {
     id: ExprId,
     // Present until the last owner releases the node.
@@ -168,6 +168,53 @@ pub(crate) enum ExprKind {
     Cumsum(Expr, Option<usize>),
     /// Diagonal matrix from vector (or diagonal of matrix).
     Diag(Expr),
+}
+
+impl fmt::Debug for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use ExprKind::*;
+
+        // Show immediate operands by ID. Expanding shared subexpressions can
+        // print the same tree many times and overflow the stack on long chains.
+        let ids = |args: &[Expr]| args.iter().map(Expr::id).collect::<Vec<_>>();
+        let mut node = f.debug_struct("Expr");
+        node.field("id", &self.id());
+        match self.kind() {
+            Variable(v) => node.field("variable", v),
+            Constant(c) => node.field("constant", c),
+            Add(a, b) => node.field("add", &(a.id(), b.id())),
+            Neg(a) => node.field("neg", &a.id()),
+            Mul(a, b) => node.field("mul", &(a.id(), b.id())),
+            Promote(a, shape) => node.field("promote", &(a.id(), shape)),
+            Sum(a, axis) => node.field("sum", &(a.id(), axis)),
+            Reshape(a, shape) => node.field("reshape", &(a.id(), shape)),
+            Index(a, spec) => node.field("index", &(a.id(), spec)),
+            VStack(args) => node.field("vstack", &ids(args)),
+            HStack(args) => node.field("hstack", &ids(args)),
+            Transpose(a) => node.field("transpose", &a.id()),
+            Trace(a) => node.field("trace", &a.id()),
+            MatMul(a, b) => node.field("matmul", &(a.id(), b.id())),
+            Norm1(a) => node.field("norm1", &a.id()),
+            Norm2(a) => node.field("norm2", &a.id()),
+            NormInf(a) => node.field("norm_inf", &a.id()),
+            InducedNorm(a, order) => node.field("induced_norm", &(a.id(), order)),
+            Abs(a) => node.field("abs", &a.id()),
+            Pos(a) => node.field("pos", &a.id()),
+            NegPart(a) => node.field("neg_part", &a.id()),
+            Maximum(args) => node.field("maximum", &ids(args)),
+            Minimum(args) => node.field("minimum", &ids(args)),
+            QuadForm(x, p) => node.field("quad_form", &(x.id(), p.id())),
+            SumSquares(a) => node.field("sum_squares", &a.id()),
+            QuadOverLin(x, y) => node.field("quad_over_lin", &(x.id(), y.id())),
+            Exp(a) => node.field("exp", &a.id()),
+            Log(a) => node.field("log", &a.id()),
+            Entropy(a) => node.field("entropy", &a.id()),
+            Power(a, p) => node.field("power", &(a.id(), p)),
+            Cumsum(a, axis) => node.field("cumsum", &(a.id(), axis)),
+            Diag(a) => node.field("diag", &a.id()),
+        }
+        .finish()
+    }
 }
 
 impl Expr {
@@ -373,6 +420,13 @@ mod tests {
         let x = crate::expr::variable(());
         let sum = (0..400).fold(x.clone(), |acc, _| acc + &x);
         assert!(sum.shape().is_scalar());
+    }
+
+    #[test]
+    fn debug_output_does_not_expand_deep_operands() {
+        let x = crate::expr::variable(());
+        let expr = (0..20_000).fold(x, |v, _| -v);
+        assert!(format!("{expr:?}").len() < 256);
     }
 
     #[test]
