@@ -654,6 +654,10 @@ fn sparse_reductions_use_only_stored_entries() -> Result<()> {
     let x = constant(matrix.clone());
     let y = variable((rows, 2));
     let ctx = TestCtx(HashMap::from([(y.id(), Array::Sparse(matrix))]));
+    for expr in [sum_axis(&x, 0), sum_axis(&y, 0), &x + &x, &y + &y] {
+        assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+        assert!(evaluate_constant(&expr).is_none());
+    }
     for (expr, bound, expected) in [
         (norm(&x, 1.0), norm(&y, 1.0), 7.0),
         (norm(&x, f64::INFINITY), norm(&y, f64::INFINITY), 9.0),

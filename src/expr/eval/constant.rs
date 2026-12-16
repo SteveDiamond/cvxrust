@@ -15,19 +15,22 @@ pub(crate) enum ConstantEvaluation {
     InvalidDomain,
 }
 
-/// Scalar reductions that can consume a sparse literal without dense storage.
-pub(crate) fn sparse_reduction_input(expr: &Expr) -> Option<&Array> {
-    let input = match expr.kind() {
+/// Scalar reductions that can consume a sparse operand without dense storage.
+pub(super) fn reduction_input(expr: &Expr) -> Option<&Expr> {
+    match expr.kind() {
         ExprKind::Norm1(x)
         | ExprKind::Norm2(x)
         | ExprKind::NormInf(x)
         | ExprKind::MatrixNorm(x, _)
         | ExprKind::Sum(x, None)
         | ExprKind::SumSquares(x)
-        | ExprKind::QuadOverLin(x, _) => x,
-        _ => return None,
-    };
-    input
+        | ExprKind::QuadOverLin(x, _) => Some(x),
+        _ => None,
+    }
+}
+
+pub(crate) fn sparse_reduction_input(expr: &Expr) -> Option<&Array> {
+    reduction_input(expr)?
         .constant_value()
         .filter(|v| matches!(v, Array::Sparse(_)))
 }
@@ -61,9 +64,13 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
         ExprKind::Constant(c) => {
             return all_entries(&c.value, f64::is_finite).then(|| Value(c.value.clone()));
         }
+        ExprKind::MatMul(a, b) => {
+            // Check the product before folding either operand into a dense array.
+            expr.try_shape().ok()?;
+            vec![a, b]
+        }
         ExprKind::Add(a, b)
         | ExprKind::Mul(a, b)
-        | ExprKind::MatMul(a, b)
         | ExprKind::QuadForm(a, b)
         | ExprKind::QuadOverLin(a, b) => vec![a, b],
         ExprKind::Neg(a)

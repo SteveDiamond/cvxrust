@@ -145,6 +145,10 @@ impl Expr {
         if matches!(self.kind(), ExprKind::Add(..)) {
             return eval_additions(self, ctx);
         }
+        if matches!(self.kind(), ExprKind::MatMul(..)) {
+            // Evaluating a transpose or negation may already require dense storage.
+            self.try_shape()?;
+        }
         self.eval_with(|child| child.value(ctx))
     }
 
@@ -153,6 +157,14 @@ impl Expr {
         &self,
         mut evaluate: impl FnMut(&Expr) -> crate::Result<Array>,
     ) -> crate::Result<Array> {
+        let mut evaluate = |operand: &Expr| {
+            let value = evaluate(operand)?;
+            // A slice or axis sum can hide an oversized input behind a small result.
+            if matches!(value, Array::Sparse(_)) && constant::reduction_input(self).is_none() {
+                value.shape().validate_storage()?;
+            }
+            Ok(value)
+        };
         match self.kind() {
             ExprKind::Variable(_) => evaluate(self),
             ExprKind::Constant(c) => Ok(c.value.clone()),

@@ -75,6 +75,8 @@ fn empty_products_cannot_hide_oversized_sparse_operands() -> Result<()> {
     for product in [
         matmul(&zeros((0, n)), &sparse),
         matmul(&sparse, &zeros((2, 0))),
+        matmul(&(-&sparse), &zeros((2, 0))),
+        dot(&sparse, &zeros((n, 0))),
     ] {
         assert!(matches!(
             product.value(&context),
