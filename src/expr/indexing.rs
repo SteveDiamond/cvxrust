@@ -42,6 +42,7 @@ fn range_len(start: usize, stop: usize, step: usize) -> crate::Result<usize> {
 
 impl IndexSpec {
     /// Create an index spec for a single element.
+    #[cfg(test)]
     pub fn element(indices: Vec<usize>) -> Self {
         let len = indices.len();
         IndexSpec {
@@ -54,6 +55,7 @@ impl IndexSpec {
     }
 
     /// Create an index spec for a range.
+    #[cfg(test)]
     pub fn range(start: usize, stop: usize) -> Self {
         IndexSpec {
             ranges: vec![Some((start, stop, 1))],
@@ -62,6 +64,7 @@ impl IndexSpec {
     }
 
     /// Create an index spec that takes everything.
+    #[cfg(test)]
     pub fn all() -> Self {
         IndexSpec {
             ranges: vec![None],

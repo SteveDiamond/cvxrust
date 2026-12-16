@@ -12,7 +12,7 @@ SPDX-License-Identifier: Apache-2.0
 
 use std::fmt;
 
-/// Shape of an expression (row-major like NumPy).
+/// Dimensions of a scalar, vector, or matrix expression.
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Shape(Vec<usize>);
 

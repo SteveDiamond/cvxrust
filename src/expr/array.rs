@@ -37,7 +37,8 @@ pub enum Array {
 }
 
 impl Array {
-    /// Get the shape of the array.
+    /// Return the storage shape. A vector of length `n` is stored as an
+    /// `n` by `1` matrix. Use [`Expr::shape`](crate::Expr::shape) for its rank.
     pub fn shape(&self) -> Shape {
         match self {
             Array::Dense(m) => Shape::matrix(m.nrows(), m.ncols()),
@@ -111,22 +112,6 @@ impl Array {
         semidefinite::analyze(self)
             .map(|analysis| matches!(analysis.kind, Definiteness::Zero | Definiteness::Psd))
     }
-
-    /// Create from a scalar.
-    pub fn from_scalar(v: f64) -> Self {
-        Array::Scalar(v)
-    }
-
-    /// Create from a vector.
-    pub fn from_vec(v: Vec<f64>) -> Self {
-        let n = v.len();
-        Array::Dense(DMatrix::from_vec(n, 1, v))
-    }
-
-    /// Create from a dense matrix.
-    pub fn from_matrix(m: DMatrix<f64>) -> Self {
-        Array::Dense(m)
-    }
 }
 
 impl From<f64> for Array {
@@ -137,7 +122,25 @@ impl From<f64> for Array {
 
 impl From<Vec<f64>> for Array {
     fn from(v: Vec<f64>) -> Self {
-        Array::from_vec(v)
+        Array::Dense(DMatrix::from_vec(v.len(), 1, v))
+    }
+}
+
+impl From<i32> for Array {
+    fn from(value: i32) -> Self {
+        Self::Scalar(value.into())
+    }
+}
+
+impl From<&[f64]> for Array {
+    fn from(values: &[f64]) -> Self {
+        Self::Dense(DMatrix::from_column_slice(values.len(), 1, values))
+    }
+}
+
+impl From<CscMatrix<f64>> for Array {
+    fn from(matrix: CscMatrix<f64>) -> Self {
+        Self::Sparse(matrix)
     }
 }
 
@@ -213,7 +216,7 @@ mod tests {
 
     #[test]
     fn test_array_from_vec() {
-        let arr = Array::from_vec(vec![1.0, 2.0, 3.0]);
+        let arr = Array::from(vec![1.0, 2.0, 3.0]);
         assert_eq!(arr.shape(), Shape::matrix(3, 1));
         assert!(arr.is_nonneg());
     }
