@@ -5,6 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 //! Reusable conic problem data and recovery of user-facing solutions.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -15,7 +16,8 @@ use crate::canon::constraints::canonicalize_constraint;
 use crate::canon::{ConeConstraint, LinExpr, VariableDomains, canonicalize};
 use crate::constraints::{ConstraintId, ConstraintKind};
 use crate::error::{CvxError, Result};
-use crate::expr::{Expr, ExprId, Shape};
+use crate::expr::eval::eval_expression;
+use crate::expr::{Evaluable, Expr, ExprId, Shape};
 use crate::solver::{
     Settings, Solution, SolveStatus, StuffedProblem, solve, stuff_problem, unpack_array,
 };
@@ -107,11 +109,15 @@ impl CompiledProblem {
             });
         }
 
+        // IDs are assigned after the operands are built, so an inner
+        // denominator precedes any outer one that references it.
+        let mut positive_denominators: Vec<_> = model.positive_denominators.into_values().collect();
+        positive_denominators.sort_unstable_by_key(|expr| expr.id().raw());
         Ok(Self {
             objective: problem.objective.clone(),
             data,
             constraints,
-            positive_denominators: model.positive_denominators.into_values().collect(),
+            positive_denominators,
             token: Arc::new(()),
         })
     }
@@ -131,14 +137,7 @@ impl CompiledProblem {
             solution.status,
             SolveStatus::Optimal | SolveStatus::OptimalInaccurate
         ) {
-            for denominator in &self.positive_denominators {
-                let y = denominator.value(&solution)?.as_scalar()?;
-                if !y.is_finite() || y <= 0.0 {
-                    return Err(CvxError::SolverError(format!(
-                        "Solver reported an optimum with quad_over_lin denominator {y}, expected a finite positive value"
-                    )));
-                }
-            }
+            self.check_denominators(&solution)?;
         }
         solution.compilation = Some(Arc::clone(&self.token));
         if let Some(raw) = &solution.raw_dual {
@@ -148,6 +147,22 @@ impl CompiledProblem {
             }
         }
         finish_solution(solution, &self.objective)
+    }
+
+    fn check_denominators(&self, point: &impl Evaluable) -> Result<()> {
+        // Reuse only the scalar denominators, and only at this solution.
+        let mut checked = HashMap::with_capacity(self.positive_denominators.len());
+        for denominator in &self.positive_denominators {
+            let value = eval_expression(denominator, point, |id| checked.get(&id).cloned())?;
+            let y = value.as_scalar()?;
+            if !y.is_finite() || y <= 0.0 {
+                return Err(CvxError::SolverError(format!(
+                    "Solver reported an optimum with quad_over_lin denominator {y}, expected a finite positive value"
+                )));
+            }
+            checked.insert(denominator.id(), value);
+        }
+        Ok(())
     }
 
     /// Upper triangle of the symmetric quadratic cost matrix `P`.
@@ -234,11 +249,44 @@ impl CompiledProblem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atoms::{norm2, quad_form, sum, sum_squares};
+    use crate::atoms::{norm2, quad_form, quad_over_lin, sum, sum_squares};
     use crate::constraints::Constraint;
     use crate::expr::{constant, variable};
     use crate::solver::SolveStatus;
     use nalgebra::DMatrix;
+
+    #[test]
+    fn nested_denominators_are_checked_once_per_point() -> Result<()> {
+        use crate::expr::Array;
+        use std::cell::Cell;
+
+        struct Point {
+            x: Array,
+            reads: Cell<usize>,
+        }
+        impl Evaluable for Point {
+            fn primal(&self, _: ExprId) -> Option<&Array> {
+                self.reads.set(self.reads.get() + 1);
+                Some(&self.x)
+            }
+        }
+
+        let x = variable(());
+        let y = (0..8).fold(x, |d, _| constant(2.0) - quad_over_lin(&constant(1.0), &d));
+        let compiled = Problem::minimize(quad_over_lin(&constant(1.0), &y)).compile()?;
+        let mut point = Point {
+            x: Array::Scalar(1.0),
+            reads: Cell::new(0),
+        };
+        compiled.check_denominators(&point)?;
+        assert_eq!(point.reads.get(), 1);
+        point.x = Array::Scalar(0.5);
+        assert!(matches!(
+            compiled.check_denominators(&point),
+            Err(CvxError::SolverError(_))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn primal_recovery_omits_all_auxiliary_variables() -> Result<()> {
