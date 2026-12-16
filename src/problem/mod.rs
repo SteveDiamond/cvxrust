@@ -82,11 +82,7 @@ fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<
             ExprKind::Index(source, spec) => source
                 .try_shape()
                 .and_then(|shape| spec.validate_for(&shape)),
-            ExprKind::Sum(_, Some(_))
-            | ExprKind::VStack(_)
-            | ExprKind::HStack(_)
-            | ExprKind::Diag(_) => node.try_shape().and_then(|shape| shape.validate_storage()),
-            _ => Ok(()),
+            _ => node.validate_result_storage(),
         };
         validation.is_ok()
     });

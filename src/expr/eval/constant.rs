@@ -58,19 +58,16 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
     if matches!(expr.kind(), ExprKind::Power(_, p) if PowerKind::classify(*p).is_none()) {
         return None;
     }
+    expr.validate_result_storage().ok()?;
 
     let children: Vec<&Expr> = match expr.kind() {
         ExprKind::Variable(_) => return None,
         ExprKind::Constant(c) => {
             return all_entries(&c.value, f64::is_finite).then(|| Value(c.value.clone()));
         }
-        ExprKind::MatMul(a, b) => {
-            // Check the product before folding either operand into a dense array.
-            expr.try_shape().ok()?;
-            vec![a, b]
-        }
         ExprKind::Add(a, b)
         | ExprKind::Mul(a, b)
+        | ExprKind::MatMul(a, b)
         | ExprKind::QuadForm(a, b)
         | ExprKind::QuadOverLin(a, b) => vec![a, b],
         ExprKind::Neg(a)

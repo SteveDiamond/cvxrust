@@ -100,6 +100,19 @@ fn eval_additions<E: Evaluable>(mut expr: &Expr, ctx: &E) -> crate::Result<Array
 }
 
 impl Expr {
+    // Check operations whose dense result can be larger than any input.
+    // Do this before evaluating operands that may themselves need converting.
+    pub(crate) fn validate_result_storage(&self) -> crate::Result<()> {
+        match self.kind() {
+            ExprKind::MatMul(..) => self.try_shape().map(drop),
+            ExprKind::Sum(_, Some(_))
+            | ExprKind::VStack(_)
+            | ExprKind::HStack(_)
+            | ExprKind::Diag(_) => self.try_shape()?.validate_storage(),
+            _ => Ok(()),
+        }
+    }
+
     /// Evaluate this expression at the variable values in `ctx`.
     ///
     /// The result is an owned [`Array`]. Use [`Array::as_scalar`] to extract
@@ -145,10 +158,7 @@ impl Expr {
         if matches!(self.kind(), ExprKind::Add(..)) {
             return eval_additions(self, ctx);
         }
-        if matches!(self.kind(), ExprKind::MatMul(..)) {
-            // Evaluating a transpose or negation may already require dense storage.
-            self.try_shape()?;
-        }
+        self.validate_result_storage()?;
         self.eval_with(|child| child.value(ctx))
     }
 
@@ -173,12 +183,7 @@ impl Expr {
             ExprKind::Neg(a) => evaluate(a).map(eval_neg),
             ExprKind::Mul(a, b) => eval_binary(a, b, evaluate, eval_mul),
             ExprKind::Promote(a, shape) => evaluate(a).and_then(|v| eval_promote(v, shape)),
-            ExprKind::Sum(a, axis) => {
-                if axis.is_some() {
-                    self.try_shape()?;
-                }
-                evaluate(a).and_then(|v| eval_sum(v, *axis))
-            }
+            ExprKind::Sum(a, axis) => evaluate(a).and_then(|v| eval_sum(v, *axis)),
             ExprKind::Reshape(a, shape) => evaluate(a).and_then(|v| eval_reshape(v, shape)),
             ExprKind::Index(a, spec) => {
                 evaluate(a).and_then(|v| eval_index(v, &a.try_shape()?, spec))

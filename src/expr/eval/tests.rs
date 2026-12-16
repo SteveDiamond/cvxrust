@@ -641,6 +641,36 @@ fn test_eval_singleton_norm_inf_preserves_nan() -> Result<()> {
 }
 
 #[test]
+fn dense_result_sizes_are_checked_before_evaluation() {
+    let n = isize::MAX as usize / size_of::<f64>();
+    let column = constant(nalgebra_sparse::CscMatrix::zeros(n, 1));
+    let pair = hstack(vec![column.clone(), column.clone()]);
+    let vector = variable(n);
+    let ctx = TestCtx(HashMap::from([(
+        vector.id(),
+        column.constant_value().unwrap().clone(),
+    )]));
+    for expr in [
+        matmul(&sum_axis(&pair, 0), &ones(2)),
+        pair,
+        vstack(vec![column.clone(), column]),
+        sum_axis(&zeros((0, n + 1)), 0),
+        sum_axis(&zeros((n + 1, 0)), 1),
+        diag(&vector),
+    ] {
+        assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+        assert!(evaluate_constant(&expr).is_none());
+        let problem = Problem::minimize(sum(&expr));
+        // The expressions are affine even though their dense results cannot be stored.
+        assert!(problem.is_dcp());
+        assert!(matches!(
+            problem.validate(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+    }
+}
+
+#[test]
 fn sparse_reductions_use_only_stored_entries() -> Result<()> {
     let rows = isize::MAX as usize / size_of::<f64>();
     let matrix = nalgebra_sparse::CscMatrix::try_from_csc_data(
