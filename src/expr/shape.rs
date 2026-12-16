@@ -181,6 +181,9 @@ impl Shape {
                 "cannot matrix-multiply shapes {self} and {other}"
             ))
         })?;
+        // Evaluation materializes both operands even for an empty product.
+        self.validate_storage()?;
+        other.validate_storage()?;
         shape.validate_storage()?;
         Ok(shape)
     }

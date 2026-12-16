@@ -67,6 +67,34 @@ fn empty_operands_cannot_hide_oversized_products() -> Result<()> {
 }
 
 #[test]
+fn empty_products_cannot_hide_oversized_sparse_operands() -> Result<()> {
+    let n = isize::MAX as usize / size_of::<f64>();
+    let sparse = constant(nalgebra_sparse::CscMatrix::zeros(n, 2));
+    let context = Problem::minimize(constant(0.0)).solve()?;
+    assert_eq!(context.status, SolveStatus::Optimal);
+    for product in [
+        matmul(&zeros((0, n)), &sparse),
+        matmul(&sparse, &zeros((2, 0))),
+    ] {
+        assert!(matches!(
+            product.value(&context),
+            Err(CvxError::InvalidProblem(_))
+        ));
+        let problem = Problem::minimize(sum(&product));
+        assert!(!problem.is_dcp());
+        assert!(matches!(
+            problem.validate(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+        assert!(matches!(
+            problem.compile(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn single_operand_stacks_preserve_the_column_axis() -> Result<()> {
     for (x, values, expected) in [
         (variable(()), constant(3.0), 3.0),
