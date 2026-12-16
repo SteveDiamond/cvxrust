@@ -18,7 +18,7 @@ use nalgebra_sparse::CscMatrix;
 use super::lin_expr::{LinExpr, QuadExpr};
 use crate::atoms::broadcast::broadcast_exprs;
 use crate::atoms::{abs, sum_axis};
-use crate::expr::eval::{ConstantEvaluation, evaluate_constant};
+use crate::expr::eval::{ConstantEvaluation, evaluate_for_canonicalization};
 use crate::expr::{Expr, ExprId, ExprKind, Shape};
 use crate::sparse::{csc_repeat_rows, csc_to_dense, dense_to_csc};
 
@@ -231,7 +231,7 @@ impl<'a> CanonContext<'a> {
 
     // Keep arithmetic and constraint temporaries out of the recursive frame.
     fn canonicalize_expr(&mut self, expr: &Expr, for_objective: bool) -> CanonExpr {
-        if let Some(value) = evaluate_constant(expr) {
+        if let Some(value) = evaluate_for_canonicalization(expr) {
             return self.canonicalize_folded(value, expr.shape());
         }
         match expr.kind() {

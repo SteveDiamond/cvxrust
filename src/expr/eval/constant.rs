@@ -15,6 +15,39 @@ pub(crate) enum ConstantEvaluation {
     InvalidDomain,
 }
 
+/// Scalar reductions that can consume a sparse literal without dense storage.
+pub(crate) fn sparse_reduction_input(expr: &Expr) -> Option<&Array> {
+    let input = match expr.kind() {
+        ExprKind::Norm1(x)
+        | ExprKind::Norm2(x)
+        | ExprKind::NormInf(x)
+        | ExprKind::MatrixNorm(x, _)
+        | ExprKind::Sum(x, None)
+        | ExprKind::SumSquares(x)
+        | ExprKind::QuadOverLin(x, _) => x,
+        _ => return None,
+    };
+    input
+        .constant_value()
+        .filter(|v| matches!(v, Array::Sparse(_)))
+}
+
+/// Keep even overflowing sparse reductions scalar. Indexing may discard them
+/// before we check the final conic data for nonfinite entries.
+pub(crate) fn evaluate_for_canonicalization(expr: &Expr) -> Option<ConstantEvaluation> {
+    let Some(input) = sparse_reduction_input(expr) else {
+        return evaluate_constant(expr);
+    };
+    let mut values = vec![input.clone()];
+    if let ExprKind::QuadOverLin(_, y) = expr.kind() {
+        match evaluate_constant(y)? {
+            ConstantEvaluation::Value(value) => values.push(value),
+            ConstantEvaluation::InvalidDomain => return Some(ConstantEvaluation::InvalidDomain),
+        }
+    }
+    fold_node(expr, values, false)
+}
+
 /// Return None for variable-dependent or unsupported numerical expressions.
 pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
     use ConstantEvaluation::{InvalidDomain, Value};
@@ -69,7 +102,10 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
             InvalidDomain => invalid = true,
         }
     }
-    fold_node(expr, values, invalid)
+    fold_node(expr, values, invalid).filter(|result| match result {
+        Value(value) => all_entries(value, f64::is_finite),
+        InvalidDomain => true,
+    })
 }
 
 // Keep validation and arithmetic temporaries out of the recursive traversal.
@@ -118,7 +154,7 @@ fn fold_node(expr: &Expr, mut values: Vec<Array>, invalid: bool) -> Option<Const
     let value = expr
         .eval_with(|_| Ok(values.next().expect("constant operand was evaluated")))
         .ok()?;
-    all_entries(&value, f64::is_finite).then_some(Value(value))
+    Some(Value(value))
 }
 
 fn all_entries(array: &Array, predicate: impl Fn(f64) -> bool) -> bool {

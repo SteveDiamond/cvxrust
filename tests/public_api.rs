@@ -68,7 +68,7 @@ fn nonfinite_conic_data_is_rejected_before_solving() {
 }
 
 #[test]
-fn sparse_norms_reject_nonfinite_totals_before_assembly() {
+fn sparse_norms_reject_nonfinite_totals_before_solving() {
     for value in [f64::NAN, f64::MAX] {
         let matrix =
             CscMatrix::try_from_csc_data(2, 2, vec![0, 2, 3], vec![0, 1, 1], vec![value; 3])
@@ -82,6 +82,34 @@ fn sparse_norms_reject_nonfinite_totals_before_assembly() {
             ));
         }
     }
+}
+
+#[test]
+fn indexing_can_discard_overflowing_sparse_reductions() -> Result<()> {
+    let rows = isize::MAX as usize / size_of::<f64>();
+    let matrix =
+        CscMatrix::try_from_csc_data(rows, 2, vec![0, 2, 2], vec![0, rows - 1], vec![f64::MAX; 2])
+            .unwrap();
+    let x = constant(matrix);
+    for reduced in [
+        sum(&x),
+        norm(&x, 1.0),
+        sum_squares(&x),
+        quad_over_lin(&x, &constant(1.0)),
+    ] {
+        let problem = Problem::minimize(reduced.clone());
+        assert!(matches!(
+            problem.compile(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+        let second = index(&vstack(vec![reduced, constant(2.0)]), 1);
+        let compiled = Problem::minimize(second.clone()).compile()?;
+        assert_abs_diff_eq!(compiled.objective_offset(), 2.0);
+        let solution = compiled.solve()?;
+        assert_eq!(solution.status, SolveStatus::Optimal);
+        assert_abs_diff_eq!(second.value(&solution)?.as_scalar()?, 2.0);
+    }
+    Ok(())
 }
 
 #[test]
