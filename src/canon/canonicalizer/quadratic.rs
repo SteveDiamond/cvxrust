@@ -133,7 +133,7 @@ impl CanonContext<'_> {
         let soc_t = t.add(&one);
         let soc_x = self.vstack_lin(&t.add(&one.neg()), &x.scale(2.0));
         self.constraints
-            .push(ConeConstraint::SOC { t: soc_t, x: soc_x });
+            .push(ConeConstraint::Soc { t: soc_t, x: soc_x });
 
         CanonExpr::Linear(t)
     }
@@ -148,7 +148,7 @@ impl CanonContext<'_> {
         let soc_t = t.add(&cy);
         let soc_x = self.vstack_lin(&t.add(&cy.neg()), &cx.scale(2.0));
         self.constraints
-            .push(ConeConstraint::SOC { t: soc_t, x: soc_x });
+            .push(ConeConstraint::Soc { t: soc_t, x: soc_x });
 
         CanonExpr::Linear(t)
     }

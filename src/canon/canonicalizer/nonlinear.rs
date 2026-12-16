@@ -5,13 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 //! Nonlinear atoms expressed with auxiliary variables and cone constraints.
 
-use std::sync::Arc;
-
 use super::{CanonContext, CanonExpr, ConeConstraint};
 use crate::atoms::broadcast::broadcast_elementwise_exprs;
 use crate::canon::lin_expr::LinExpr;
 use crate::expr::power::PowerKind;
-use crate::expr::{Expr, Shape};
+use crate::expr::{Expr, ExprKind, Shape};
 
 impl CanonContext<'_> {
     pub(super) fn canonicalize_norm1(&mut self, x: &Expr) -> CanonExpr {
@@ -41,7 +39,7 @@ impl CanonContext<'_> {
         let (_, t) = self.new_nonneg_aux_var(Shape::scalar());
 
         // SOC constraint: ||x||_2 <= t
-        self.constraints.push(ConeConstraint::SOC {
+        self.constraints.push(ConeConstraint::Soc {
             t: t.clone(),
             x: cx,
         });
@@ -104,11 +102,11 @@ impl CanonContext<'_> {
 
     pub(super) fn canonicalize_neg_part(&mut self, x: &Expr) -> CanonExpr {
         // neg(x) = max(-x, 0) = pos(-x)
-        let neg_x = Expr::Neg(Arc::new(x.clone()));
+        let neg_x = Expr::new(ExprKind::Neg(x.clone()));
         self.canonicalize_pos(&neg_x)
     }
 
-    pub(super) fn canonicalize_maximum(&mut self, exprs: &[Arc<Expr>]) -> CanonExpr {
+    pub(super) fn canonicalize_maximum(&mut self, exprs: &[Expr]) -> CanonExpr {
         // max(x_1, ..., x_n): Introduce t, t >= x_i for all i
         if exprs.is_empty() {
             panic!("maximum requires at least one expression");
@@ -131,10 +129,7 @@ impl CanonContext<'_> {
 
         if all_same_shape {
             for e in exprs {
-                let ce = self
-                    .canonicalize_expr(e.as_ref(), false)
-                    .as_linear()
-                    .clone();
+                let ce = self.canonicalize_expr(e, false).as_linear().clone();
                 // t >= x_i, i.e., t - x_i >= 0
                 self.constraints.push(ConeConstraint::NonNeg {
                     a: t.add(&ce.neg()),
@@ -143,8 +138,7 @@ impl CanonContext<'_> {
             return CanonExpr::Linear(t);
         }
 
-        let (_, exprs) =
-            broadcast_elementwise_exprs(exprs.iter().map(|expr| expr.as_ref().clone()));
+        let (_, exprs) = broadcast_elementwise_exprs(exprs.iter().cloned());
         for e in &exprs {
             let ce = self.canonicalize_expr(e, false).as_linear().clone();
             // t >= x_i, i.e., t - x_i >= 0
@@ -156,7 +150,7 @@ impl CanonContext<'_> {
         CanonExpr::Linear(t)
     }
 
-    pub(super) fn canonicalize_minimum(&mut self, exprs: &[Arc<Expr>]) -> CanonExpr {
+    pub(super) fn canonicalize_minimum(&mut self, exprs: &[Expr]) -> CanonExpr {
         // min(x_1, ..., x_n): Introduce t, t <= x_i for all i
         if exprs.is_empty() {
             panic!("minimum requires at least one expression");
@@ -179,10 +173,7 @@ impl CanonContext<'_> {
 
         if all_same_shape {
             for e in exprs {
-                let ce = self
-                    .canonicalize_expr(e.as_ref(), false)
-                    .as_linear()
-                    .clone();
+                let ce = self.canonicalize_expr(e, false).as_linear().clone();
                 // t <= x_i, i.e., x_i - t >= 0
                 self.constraints.push(ConeConstraint::NonNeg {
                     a: ce.add(&t.neg()),
@@ -191,8 +182,7 @@ impl CanonContext<'_> {
             return CanonExpr::Linear(t);
         }
 
-        let (_, exprs) =
-            broadcast_elementwise_exprs(exprs.iter().map(|expr| expr.as_ref().clone()));
+        let (_, exprs) = broadcast_elementwise_exprs(exprs.iter().cloned());
         for e in &exprs {
             let ce = self.canonicalize_expr(e, false).as_linear().clone();
             // t <= x_i, i.e., x_i - t >= 0

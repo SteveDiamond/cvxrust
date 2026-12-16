@@ -37,6 +37,7 @@ pub fn csc_from_triplets(
 }
 
 /// Create a CSC identity matrix.
+#[cfg(test)]
 pub fn csc_identity(n: usize) -> CscMatrix<f64> {
     CscMatrix::identity(n)
 }
@@ -119,16 +120,8 @@ pub fn csc_scale(a: &CscMatrix<f64>, scalar: f64) -> CscMatrix<f64> {
         .expect("valid CSC structure should remain valid when scaling values")
 }
 
-/// Multiply a CSC matrix by a dense matrix on the right.
-pub fn sparse_dense_matmul(a: &CscMatrix<f64>, b: &DMatrix<f64>) -> CscMatrix<f64> {
-    // Convert sparse to dense, multiply, convert back
-    // This is not optimal but correct
-    let a_dense = csc_to_dense(a);
-    let result = &a_dense * b;
-    dense_to_csc(&result)
-}
-
 /// Stack two CSC matrices horizontally.
+#[cfg(test)]
 pub fn csc_hstack(a: &CscMatrix<f64>, b: &CscMatrix<f64>) -> CscMatrix<f64> {
     assert_eq!(a.nrows(), b.nrows(), "hstack requires matching row counts");
     let mut rows = Vec::new();

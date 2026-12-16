@@ -5,8 +5,6 @@ SPDX-License-Identifier: Apache-2.0
 
 //! Stacking expressions and their coefficient matrices.
 
-use std::sync::Arc;
-
 use nalgebra::DMatrix;
 use nalgebra_sparse::CscMatrix;
 
@@ -23,7 +21,7 @@ impl CanonContext<'_> {
         result
     }
 
-    pub(super) fn canonicalize_vstack(&mut self, exprs: &[Arc<Expr>]) -> CanonExpr {
+    pub(super) fn canonicalize_vstack(&mut self, exprs: &[Expr]) -> CanonExpr {
         if exprs.is_empty() {
             return CanonExpr::Linear(LinExpr::zeros(Shape::scalar()));
         }
@@ -75,7 +73,7 @@ impl CanonContext<'_> {
         }
     }
 
-    pub(super) fn canonicalize_hstack(&mut self, exprs: &[Arc<Expr>]) -> CanonExpr {
+    pub(super) fn canonicalize_hstack(&mut self, exprs: &[Expr]) -> CanonExpr {
         // Horizontal stacking (column-wise concatenation)
         if exprs.is_empty() {
             return CanonExpr::Linear(LinExpr::zeros(Shape::scalar()));

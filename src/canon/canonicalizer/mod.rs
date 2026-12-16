@@ -18,7 +18,7 @@ use nalgebra_sparse::CscMatrix;
 use super::lin_expr::{LinExpr, QuadExpr};
 use crate::atoms::broadcast::broadcast_exprs;
 use crate::expr::eval::{ConstantEvaluation, evaluate_constant};
-use crate::expr::{Expr, ExprId, Shape, VariableBuilder};
+use crate::expr::{Expr, ExprId, ExprKind, Shape};
 use crate::sparse::{csc_repeat_rows, csc_to_dense, dense_to_csc};
 
 mod affine;
@@ -39,7 +39,7 @@ pub enum ConeConstraint {
     NonNeg { a: LinExpr },
     /// Second-order cone: `||x||_2 <= t`.
     /// Represented as `[t; x] in K_{soc}`.
-    SOC {
+    Soc {
         /// The scalar t expression.
         t: LinExpr,
         /// The vector x expression.
@@ -136,16 +136,6 @@ pub struct VariableDomains {
 /// Reuse `domains` across expressions whose results form one problem. Each call
 /// returns only newly emitted variable bounds, so combine the constraints from
 /// all calls sharing that state. For an independent result, use fresh state.
-///
-/// ```
-/// use cvxrust::canon::{VariableDomains, canonicalize};
-/// use cvxrust::prelude::*;
-///
-/// let x = variable(3).nonneg();
-/// let mut domains = VariableDomains::default();
-/// let result = canonicalize(&x, false, &mut domains);
-/// assert_eq!(result.constraints.len(), 1);
-/// ```
 pub fn canonicalize(
     expr: &Expr,
     for_objective: bool,
@@ -178,18 +168,14 @@ impl<'a> CanonContext<'a> {
 
     /// Create a new auxiliary variable.
     fn new_aux_var(&mut self, shape: Shape) -> (ExprId, LinExpr) {
-        let var = VariableBuilder::new(shape.clone()).build();
-        let var_id = var.variable_id().unwrap();
+        let var_id = ExprId::new();
         self.aux_vars.push((var_id, shape.clone()));
         (var_id, LinExpr::variable(var_id, shape))
     }
 
     /// Create a new non-negative auxiliary variable.
     fn new_nonneg_aux_var(&mut self, shape: Shape) -> (ExprId, LinExpr) {
-        let var = VariableBuilder::new(shape.clone()).nonneg().build();
-        let var_id = var.variable_id().unwrap();
-        self.aux_vars.push((var_id, shape.clone()));
-        let lin_var = LinExpr::variable(var_id, shape);
+        let (var_id, lin_var) = self.new_aux_var(shape);
         // Add t >= 0 constraint
         self.constraints
             .push(ConeConstraint::NonNeg { a: lin_var.clone() });
@@ -200,40 +186,38 @@ impl<'a> CanonContext<'a> {
     fn canonicalize_expr(&mut self, expr: &Expr, for_objective: bool) -> CanonExpr {
         if let Some(value) = evaluate_constant(expr) {
             let shape = expr.shape();
-            let mut lin = match value {
-                ConstantEvaluation::Value(value) => self.canonicalize_constant(&value),
+            let lin = match value {
+                ConstantEvaluation::Value(value) => self.canonicalize_constant(value, shape),
                 ConstantEvaluation::InvalidDomain => {
                     self.constraints.push(ConeConstraint::Zero {
                         a: LinExpr::scalar(1.0),
                     });
-                    LinExpr::zeros(shape.clone())
+                    LinExpr::zeros(shape)
                 }
             };
-            lin.constant = lin
-                .constant
-                .reshape_generic(nalgebra::Dyn(shape.rows()), nalgebra::Dyn(shape.cols()));
-            lin.shape = shape;
             return CanonExpr::Linear(lin);
         }
-        match expr {
+        match expr.kind() {
             // Leaves
-            Expr::Variable(v) => {
-                let lin = LinExpr::variable(v.id, v.shape.clone());
-                if v.nonneg && self.domains.nonneg.insert(v.id) {
+            ExprKind::Variable(v) => {
+                let lin = LinExpr::variable(expr.id(), v.shape.clone());
+                if v.nonneg && self.domains.nonneg.insert(expr.id()) {
                     self.constraints
                         .push(ConeConstraint::NonNeg { a: lin.clone() });
                 }
-                if v.nonpos && self.domains.nonpos.insert(v.id) {
+                if v.nonpos && self.domains.nonpos.insert(expr.id()) {
                     self.constraints
                         .push(ConeConstraint::NonNeg { a: lin.neg() });
                 }
                 CanonExpr::Linear(lin)
             }
-            Expr::Constant(c) => CanonExpr::Linear(self.canonicalize_constant(&c.value)),
+            ExprKind::Constant(c) => {
+                CanonExpr::Linear(self.canonicalize_constant(c.value.clone(), c.shape.clone()))
+            }
 
             // Affine operations
-            Expr::Add(a, b) => {
-                let (a, b) = broadcast_exprs(a.as_ref().clone(), b.as_ref().clone());
+            ExprKind::Add(a, b) => {
+                let (a, b) = broadcast_exprs(a.clone(), b.clone());
                 let ca = self.canonicalize_expr(&a, for_objective);
                 let cb = self.canonicalize_expr(&b, for_objective);
                 match (ca, cb) {
@@ -253,47 +237,47 @@ impl<'a> CanonContext<'a> {
                     }
                 }
             }
-            Expr::Neg(a) => {
+            ExprKind::Neg(a) => {
                 let ca = self.canonicalize_expr(a, for_objective);
                 match ca {
                     CanonExpr::Linear(l) => CanonExpr::Linear(l.neg()),
                     CanonExpr::Quadratic(q) => CanonExpr::Quadratic(q.scale(-1.0)),
                 }
             }
-            Expr::Mul(a, b) => self.canonicalize_mul(a, b, for_objective),
-            Expr::Promote(a, shape) => self.canonicalize_promote(a, shape),
-            Expr::MatMul(a, b) => self.canonicalize_matmul(a, b),
-            Expr::Sum(a, axis) => self.canonicalize_sum(a, *axis),
-            Expr::Reshape(a, shape) => self.canonicalize_reshape(a, shape),
-            Expr::Index(a, spec) => self.canonicalize_index(a, spec),
-            Expr::VStack(exprs) => self.canonicalize_vstack(exprs),
-            Expr::HStack(exprs) => self.canonicalize_hstack(exprs),
-            Expr::Transpose(a) => self.canonicalize_transpose(a),
-            Expr::Trace(a) => self.canonicalize_trace(a),
+            ExprKind::Mul(a, b) => self.canonicalize_mul(a, b, for_objective),
+            ExprKind::Promote(a, shape) => self.canonicalize_promote(a, shape),
+            ExprKind::MatMul(a, b) => self.canonicalize_matmul(a, b),
+            ExprKind::Sum(a, axis) => self.canonicalize_sum(a, *axis),
+            ExprKind::Reshape(a, shape) => self.canonicalize_reshape(a, shape),
+            ExprKind::Index(a, spec) => self.canonicalize_index(a, spec),
+            ExprKind::VStack(exprs) => self.canonicalize_vstack(exprs),
+            ExprKind::HStack(exprs) => self.canonicalize_hstack(exprs),
+            ExprKind::Transpose(a) => self.canonicalize_transpose(a),
+            ExprKind::Trace(a) => self.canonicalize_trace(a),
 
             // Nonlinear atoms - introduce auxiliary variables and cone constraints
-            Expr::Norm1(x) => self.canonicalize_norm1(x),
-            Expr::Norm2(x) => self.canonicalize_norm2(x),
-            Expr::NormInf(x) => self.canonicalize_norm_inf(x),
-            Expr::Abs(x) => self.canonicalize_abs(x),
-            Expr::Pos(x) => self.canonicalize_pos(x),
-            Expr::NegPart(x) => self.canonicalize_neg_part(x),
-            Expr::Maximum(exprs) => self.canonicalize_maximum(exprs),
-            Expr::Minimum(exprs) => self.canonicalize_minimum(exprs),
-            Expr::QuadForm(x, p) => self.canonicalize_quad_form(x, p, for_objective),
-            Expr::SumSquares(x) => self.canonicalize_sum_squares(x, for_objective),
-            Expr::QuadOverLin(x, y) => self.canonicalize_quad_over_lin(x, y),
+            ExprKind::Norm1(x) => self.canonicalize_norm1(x),
+            ExprKind::Norm2(x) => self.canonicalize_norm2(x),
+            ExprKind::NormInf(x) => self.canonicalize_norm_inf(x),
+            ExprKind::Abs(x) => self.canonicalize_abs(x),
+            ExprKind::Pos(x) => self.canonicalize_pos(x),
+            ExprKind::NegPart(x) => self.canonicalize_neg_part(x),
+            ExprKind::Maximum(exprs) => self.canonicalize_maximum(exprs),
+            ExprKind::Minimum(exprs) => self.canonicalize_minimum(exprs),
+            ExprKind::QuadForm(x, p) => self.canonicalize_quad_form(x, p, for_objective),
+            ExprKind::SumSquares(x) => self.canonicalize_sum_squares(x, for_objective),
+            ExprKind::QuadOverLin(x, y) => self.canonicalize_quad_over_lin(x, y),
 
             // Exponential cone atoms
-            Expr::Exp(x) => self.canonicalize_exp(x),
-            Expr::Log(x) => self.canonicalize_log(x),
-            Expr::Entropy(x) => self.canonicalize_entropy(x),
+            ExprKind::Exp(x) => self.canonicalize_exp(x),
+            ExprKind::Log(x) => self.canonicalize_log(x),
+            ExprKind::Entropy(x) => self.canonicalize_entropy(x),
             // Power cone atoms
-            Expr::Power(x, p) => self.canonicalize_power(x, *p, for_objective),
+            ExprKind::Power(x, p) => self.canonicalize_power(x, *p, for_objective),
 
             // Additional affine atoms
-            Expr::Cumsum(x, axis) => self.canonicalize_cumsum(x, *axis),
-            Expr::Diag(x) => self.canonicalize_diag(x),
+            ExprKind::Cumsum(x, axis) => self.canonicalize_cumsum(x, *axis),
+            ExprKind::Diag(x) => self.canonicalize_diag(x),
         }
     }
 

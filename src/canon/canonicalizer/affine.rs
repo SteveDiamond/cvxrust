@@ -11,19 +11,22 @@ use nalgebra_sparse::CscMatrix;
 use super::{CanonContext, CanonExpr, ConeConstraint};
 use crate::atoms::broadcast::broadcast_exprs;
 use crate::canon::lin_expr::LinExpr;
-use crate::expr::{Array, Expr, Shape};
+use crate::expr::{Array, Expr, ExprKind, Shape};
 use crate::sparse::{csc_to_dense, dense_to_csc};
 
 impl CanonContext<'_> {
-    pub(super) fn canonicalize_constant(&self, arr: &Array) -> LinExpr {
-        match arr {
-            Array::Scalar(v) => LinExpr::scalar(*v),
-            Array::Dense(m) => LinExpr::constant(m.clone()),
-            Array::Sparse(s) => {
-                // Convert sparse to dense
-                LinExpr::constant(csc_to_dense(s))
-            }
-        }
+    pub(super) fn canonicalize_constant(&self, value: Array, shape: Shape) -> LinExpr {
+        let matrix = match value {
+            Array::Scalar(v) => DMatrix::from_element(1, 1, v),
+            Array::Dense(m) => m,
+            Array::Sparse(s) => csc_to_dense(&s),
+        };
+        // Array storage alone cannot distinguish a vector from a column matrix.
+        let mut lin = LinExpr::constant(
+            matrix.reshape_generic(nalgebra::Dyn(shape.rows()), nalgebra::Dyn(shape.cols())),
+        );
+        lin.shape = shape;
+        lin
     }
 
     pub(super) fn canonicalize_mul(
@@ -36,7 +39,7 @@ impl CanonContext<'_> {
             .shape()
             .broadcast(&b.shape())
             .unwrap_or_else(|| panic!("cannot broadcast shapes {} and {}", a.shape(), b.shape()));
-        // Direct Expr::Mul operands need the same broadcasting as operator-built ones.
+        // Direct ExprKind::Mul operands need the same broadcasting as operator-built ones.
         let (a, b) = broadcast_exprs(a.clone(), b.clone());
         let (a, b) = (&a, &b);
 
@@ -355,7 +358,7 @@ impl CanonContext<'_> {
             .constant
             .clone()
             .reshape_generic(nalgebra::Dyn(x.size()), nalgebra::Dyn(1));
-        let new_const = csc_to_dense(&selector) * flat_const;
+        let new_const = &selector * &flat_const;
 
         CanonExpr::Linear(LinExpr {
             coeffs: new_coeffs,
@@ -489,9 +492,9 @@ fn dense_sparse_matmul(dense: &DMatrix<f64>, sparse: &CscMatrix<f64>) -> CscMatr
 }
 
 fn scalar_constant_value(expr: &Expr) -> Option<f64> {
-    match expr {
-        Expr::Constant(c) => c.value.scalar_entry(),
-        Expr::Promote(a, _) => scalar_constant_value(a),
+    match expr.kind() {
+        ExprKind::Constant(c) => c.value.scalar_entry(),
+        ExprKind::Promote(a, _) => scalar_constant_value(a),
         _ => None,
     }
 }

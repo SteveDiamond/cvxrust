@@ -14,5 +14,5 @@ pub mod canonicalizer;
 pub(crate) mod constraints;
 pub mod lin_expr;
 
-pub use canonicalizer::{CanonExpr, CanonResult, ConeConstraint, VariableDomains, canonicalize};
+pub use canonicalizer::{ConeConstraint, VariableDomains, canonicalize};
 pub use lin_expr::{LinExpr, QuadExpr};
