@@ -64,6 +64,31 @@ fn compiled_quadratic_data_follows_clarabel_conventions() -> Result<()> {
 }
 
 #[test]
+fn compiled_sums_reduce_sparse_columns() -> Result<()> {
+    let x = variable(3);
+    let a = constant(DMatrix::from_row_slice(
+        2,
+        3,
+        &[2.0, 0.0, -3.0, -2.0, 0.0, 1.0],
+    ));
+    let terms = matmul(&a, &x) + constant(vec![1.0, 4.0]);
+    for objective in [sum(&terms), sum_axis(&terms, 0)] {
+        let compiled = Problem::minimize(objective).compile()?;
+        assert_abs_diff_eq!(compiled.q(), &[0.0, 0.0, -2.0][..], epsilon = 1e-12);
+        assert_abs_diff_eq!(compiled.objective_offset(), 5.0, epsilon = 1e-12);
+    }
+
+    // The infinity norm of a single row sums one absolute value per column.
+    let n = 4096;
+    let row = variable((1, n));
+    let compiled = Problem::minimize(norm(&row, f64::INFINITY)).compile()?;
+    assert_eq!(compiled.variable_columns(row.id()), Some(0..n));
+    assert_abs_diff_eq!(&compiled.q()[..n], &vec![0.0; n][..], epsilon = 1e-12);
+    assert_abs_diff_eq!(&compiled.q()[n..], &vec![1.0; n][..], epsilon = 1e-12);
+    Ok(())
+}
+
+#[test]
 fn nonfinite_conic_data_is_rejected_before_solving() {
     let x = variable(());
     for bound in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {

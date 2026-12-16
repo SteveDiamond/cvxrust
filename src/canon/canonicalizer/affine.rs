@@ -6,7 +6,6 @@ SPDX-License-Identifier: Apache-2.0
 //! Affine arithmetic, products, and reductions.
 
 use nalgebra::DMatrix;
-use nalgebra_sparse::CscMatrix;
 
 use super::{CanonContext, CanonExpr, ConeConstraint};
 use crate::atoms::broadcast::broadcast_exprs;
@@ -294,32 +293,11 @@ impl CanonContext<'_> {
     }
 
     pub(super) fn canonicalize_sum(&mut self, a: &Expr, axis: Option<usize>) -> CanonExpr {
-        let ca = self.canonicalize_expr(a, false).as_linear().clone();
-        if let Some(axis) = axis {
-            return self.canonicalize_sum_axis_lin(&ca, axis);
+        let ca = self.canonicalize_expr(a, false);
+        match axis {
+            Some(axis) => self.canonicalize_sum_axis_lin(ca.as_linear(), axis),
+            None => self.canonicalize_sum_lin(ca.as_linear()),
         }
-
-        // Sum all elements: multiply by ones vector
-        let size = ca.size();
-        let ones = DMatrix::from_element(1, size, 1.0);
-
-        let mut new_coeffs = std::collections::HashMap::new();
-        for (var_id, coeff) in &ca.coeffs {
-            let new_coeff = dense_sparse_matmul(&ones, coeff);
-            new_coeffs.insert(*var_id, new_coeff);
-        }
-
-        let flat_const = ca
-            .constant
-            .reshape_generic(nalgebra::Dyn(size), nalgebra::Dyn(1));
-        let result = &ones * &flat_const;
-        let new_const = DMatrix::from_element(1, 1, result[(0, 0)]);
-
-        CanonExpr::Linear(LinExpr {
-            coeffs: new_coeffs,
-            constant: new_const,
-            shape: Shape::scalar(),
-        })
     }
 
     fn canonicalize_sum_axis_lin(&mut self, x: &LinExpr, axis: usize) -> CanonExpr {
@@ -405,27 +383,15 @@ impl CanonContext<'_> {
     }
 
     pub(super) fn canonicalize_sum_lin(&mut self, x: &LinExpr) -> CanonExpr {
-        let size = x.size();
-        let ones = DMatrix::from_element(1, size, 1.0);
-
-        let mut new_coeffs = std::collections::HashMap::new();
-        for (var_id, coeff) in &x.coeffs {
-            let new_coeff = dense_sparse_matmul(&ones, coeff);
-            new_coeffs.insert(*var_id, new_coeff);
+        // Each column multiplies one variable entry. Sum its stored values
+        // directly so reducing a length-n variable never needs a dense n x n identity.
+        let mut result = LinExpr::scalar(x.constant.sum());
+        for (&var_id, coeff) in &x.coeffs {
+            let sums = coeff.col_iter().map(|col| col.values().iter().sum::<f64>());
+            let row = DMatrix::from_iterator(1, coeff.ncols(), sums);
+            result.coeffs.insert(var_id, dense_to_csc(&row));
         }
-
-        let flat_const = x
-            .constant
-            .clone()
-            .reshape_generic(nalgebra::Dyn(size), nalgebra::Dyn(1));
-        let result = &ones * &flat_const;
-        let new_const = DMatrix::from_element(1, 1, result[(0, 0)]);
-
-        CanonExpr::Linear(LinExpr {
-            coeffs: new_coeffs,
-            constant: new_const,
-            shape: Shape::scalar(),
-        })
+        CanonExpr::Linear(result)
     }
 
     pub(super) fn canonicalize_cumsum(&mut self, x: &Expr, axis: Option<usize>) -> CanonExpr {
@@ -476,15 +442,6 @@ impl CanonContext<'_> {
 
         CanonExpr::Linear(y)
     }
-}
-
-fn dense_sparse_matmul(dense: &DMatrix<f64>, sparse: &CscMatrix<f64>) -> CscMatrix<f64> {
-    // Multiply a dense matrix by a sparse matrix.
-    // nalgebra_sparse does not support this product directly.
-    // A more efficient implementation would iterate through sparse columns.
-    // For medium-scale problems (100-10k variables), this is acceptable.
-    let result = dense * csc_to_dense(sparse);
-    dense_to_csc(&result)
 }
 
 fn scalar_constant_value(expr: &Expr) -> Option<f64> {
