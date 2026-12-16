@@ -22,9 +22,6 @@ pub enum SolverFailure {
     /// The solver has not run.
     #[error("the solver has not run (Unsolved)")]
     Unsolved,
-    /// The termination reason is unknown.
-    #[error("Unknown solver status")]
-    Unknown,
 }
 
 /// Error type for cvxrust operations.

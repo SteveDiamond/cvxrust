@@ -248,12 +248,6 @@ mod tests {
             assert!(matches!(error, CvxError::SolverTerminated(failure) if failure == expected));
             assert!(error.to_string().contains(&format!("{expected:?}")));
         }
-        let unknown = CvxError::from(SolverFailure::Unknown);
-        assert!(matches!(
-            unknown,
-            CvxError::SolverTerminated(SolverFailure::Unknown)
-        ));
-        assert!(unknown.to_string().contains("Unknown"));
     }
 
     fn extraction_fixture() -> (StuffedProblem, DefaultSolution<f64>, ExprId, ExprId) {
