@@ -230,7 +230,7 @@ impl Problem {
         let mut shapes = VariableShapes::new();
         check_and_collect_shapes(objective, &mut shapes)?;
         for constraint in &self.constraints {
-            if let ConstraintKind::Soc { t, .. } = constraint.kind() {
+            if let ConstraintKind::SecondOrder { t, .. } = constraint.kind() {
                 validate_scalar(t, "Second-order cone bound")?;
             }
             for expr in constraint.expressions() {

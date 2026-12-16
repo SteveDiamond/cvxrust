@@ -5,10 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 
 //! Constraint types for optimization problems.
 //!
-//! Constraints map to cone constraints in the solver:
-//! - Zero: `A x + b = 0` (zero cone / equality)
-//! - NonNeg: `A x + b >= 0` (nonnegative orthant)
-//! - SOC: `||x||_2 <= t` (second-order cone)
+//! Each constraint maps to a cone in the solver.
+//! - `Zero` represents an equality `A x + b = 0`.
+//! - `Nonnegative` represents an inequality `A x + b >= 0`.
+//! - `SecondOrder` represents `||x||_2 <= t`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -36,8 +36,8 @@ pub struct Constraint {
 #[derive(Debug, Clone)]
 pub(crate) enum ConstraintKind {
     Zero(Expr),
-    NonNeg(Expr),
-    Soc { t: Expr, x: Expr },
+    Nonnegative(Expr),
+    SecondOrder { t: Expr, x: Expr },
 }
 
 impl Constraint {
@@ -50,7 +50,7 @@ impl Constraint {
 
     /// Create a second-order cone constraint `||x||_2 <= t` with scalar `t`.
     pub fn soc(t: Expr, x: Expr) -> Self {
-        Self::new(ConstraintKind::Soc { t, x })
+        Self::new(ConstraintKind::SecondOrder { t, x })
     }
 
     /// The identity used by [`Solution::dual`].
@@ -83,15 +83,14 @@ impl Constraint {
 
     /// Check if this constraint is DCP-compliant.
     ///
-    /// DCP rules for constraints:
-    /// - Zero: expression must be affine (equality of affine expressions)
-    /// - NonNeg: expression must be concave (`concave >= 0`)
-    /// - SOC: both t and x must be affine
+    /// An equality requires an affine expression. An inequality of the form
+    /// `f(x) >= 0` requires a concave `f`. A second-order cone constraint
+    /// `||x||_2 <= t` requires both `x` and `t` to be affine.
     pub fn is_dcp(&self) -> bool {
         match self.kind() {
             ConstraintKind::Zero(expr) => expr.is_affine(),
-            ConstraintKind::NonNeg(expr) => expr.is_concave(),
-            ConstraintKind::Soc { t, x } => t.is_affine() && x.is_affine(),
+            ConstraintKind::Nonnegative(expr) => expr.is_concave(),
+            ConstraintKind::SecondOrder { t, x } => t.is_affine() && x.is_affine(),
         }
     }
 
@@ -99,8 +98,8 @@ impl Constraint {
     pub(crate) fn expressions(&self) -> Vec<&Expr> {
         match self.kind() {
             ConstraintKind::Zero(e) => vec![e],
-            ConstraintKind::NonNeg(e) => vec![e],
-            ConstraintKind::Soc { t, x } => vec![t, x],
+            ConstraintKind::Nonnegative(e) => vec![e],
+            ConstraintKind::SecondOrder { t, x } => vec![t, x],
         }
     }
 
@@ -124,12 +123,12 @@ impl Expr {
 
     /// Create the inequality constraint `self <= rhs` with broadcasting.
     pub fn le(&self, rhs: impl Into<Expr>) -> Constraint {
-        Constraint::new(ConstraintKind::NonNeg(rhs.into() - self))
+        Constraint::new(ConstraintKind::Nonnegative(rhs.into() - self))
     }
 
     /// Create the inequality constraint `self >= rhs` with broadcasting.
     pub fn ge(&self, rhs: impl Into<Expr>) -> Constraint {
-        Constraint::new(ConstraintKind::NonNeg(self - rhs.into()))
+        Constraint::new(ConstraintKind::Nonnegative(self - rhs.into()))
     }
 }
 
@@ -180,7 +179,7 @@ mod tests {
         let constr = x.ge(c);
 
         assert!(constr.is_dcp());
-        assert!(matches!(constr.kind(), ConstraintKind::NonNeg(_)));
+        assert!(matches!(constr.kind(), ConstraintKind::Nonnegative(_)));
     }
 
     #[test]
@@ -225,8 +224,7 @@ mod tests {
         let constr = x.ge(0.0);
         assert!(constr.is_dcp());
 
-        // Verify it's a NonNeg constraint
-        assert!(matches!(constr.kind(), ConstraintKind::NonNeg(_)));
+        assert!(matches!(constr.kind(), ConstraintKind::Nonnegative(_)));
     }
 
     #[test]

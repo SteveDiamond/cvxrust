@@ -36,10 +36,10 @@ pub enum ConeConstraint {
     /// Zero cone: `A x + b = 0` (equality).
     Zero { a: LinExpr },
     /// Nonnegative cone: `A x + b >= 0`.
-    NonNeg { a: LinExpr },
+    Nonnegative { a: LinExpr },
     /// Second-order cone: `||x||_2 <= t`.
     /// Represented as `[t; x] in K_{soc}`.
-    Soc {
+    SecondOrder {
         /// The scalar t expression.
         t: LinExpr,
         /// The vector x expression.
@@ -53,7 +53,7 @@ pub enum ConeConstraint {
     /// ```
     ///
     /// Variable order is `(x, y, z)`.
-    ExpCone {
+    Exponential {
         /// The x expression.
         x: LinExpr,
         /// The y expression.
@@ -63,7 +63,7 @@ pub enum ConeConstraint {
     },
     /// Power cone: `{(x, y, z) | x^(alpha) * y^(1-alpha) >= |z|, (x, y) >= 0}`
     /// with `alpha in (0, 1)`. Variable order is `(x, y, z)`.
-    PowerCone {
+    Power {
         /// The x expression.
         x: LinExpr,
         /// The y expression.
@@ -178,7 +178,7 @@ impl<'a> CanonContext<'a> {
         let (var_id, lin_var) = self.new_aux_var(shape);
         // Add t >= 0 constraint
         self.constraints
-            .push(ConeConstraint::NonNeg { a: lin_var.clone() });
+            .push(ConeConstraint::Nonnegative { a: lin_var.clone() });
         (var_id, lin_var)
     }
 
@@ -203,11 +203,11 @@ impl<'a> CanonContext<'a> {
                 let lin = LinExpr::variable(expr.id(), v.shape.clone());
                 if v.nonneg && self.domains.nonneg.insert(expr.id()) {
                     self.constraints
-                        .push(ConeConstraint::NonNeg { a: lin.clone() });
+                        .push(ConeConstraint::Nonnegative { a: lin.clone() });
                 }
                 if v.nonpos && self.domains.nonpos.insert(expr.id()) {
                     self.constraints
-                        .push(ConeConstraint::NonNeg { a: lin.neg() });
+                        .push(ConeConstraint::Nonnegative { a: lin.neg() });
                 }
                 CanonExpr::Linear(lin)
             }

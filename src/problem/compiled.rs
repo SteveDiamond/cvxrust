@@ -85,8 +85,8 @@ impl CompiledProblem {
         for (constraint, index) in problem.constraints.iter().zip(explicit) {
             let rows = rows[index].clone();
             let shape = match constraint.kind() {
-                ConstraintKind::Zero(e) | ConstraintKind::NonNeg(e) => e.try_shape()?,
-                ConstraintKind::Soc { .. } => Shape::vector(rows.len()),
+                ConstraintKind::Zero(e) | ConstraintKind::Nonnegative(e) => e.try_shape()?,
+                ConstraintKind::SecondOrder { .. } => Shape::vector(rows.len()),
             };
             if shape.size() != rows.len() {
                 return Err(CvxError::InvalidProblem(format!(

@@ -23,11 +23,11 @@ impl CanonContext<'_> {
 
         // Constraints: t >= x, t >= -x
         // i.e., t - x >= 0, t + x >= 0
-        self.constraints.push(ConeConstraint::NonNeg {
+        self.constraints.push(ConeConstraint::Nonnegative {
             a: t.add(&cx.neg()),
         });
         self.constraints
-            .push(ConeConstraint::NonNeg { a: t.add(&cx) });
+            .push(ConeConstraint::Nonnegative { a: t.add(&cx) });
 
         // Return sum(t)
         self.canonicalize_sum_lin(&t)
@@ -39,7 +39,7 @@ impl CanonContext<'_> {
         let (_, t) = self.new_nonneg_aux_var(Shape::scalar());
 
         // SOC constraint: ||x||_2 <= t
-        self.constraints.push(ConeConstraint::Soc {
+        self.constraints.push(ConeConstraint::SecondOrder {
             t: t.clone(),
             x: cx,
         });
@@ -59,10 +59,10 @@ impl CanonContext<'_> {
         let t_expanded = self.expand_scalar(&t, size);
 
         // Constraints: t >= x_i, t >= -x_i for all i
-        self.constraints.push(ConeConstraint::NonNeg {
+        self.constraints.push(ConeConstraint::Nonnegative {
             a: t_expanded.add(&cx.neg()),
         });
-        self.constraints.push(ConeConstraint::NonNeg {
+        self.constraints.push(ConeConstraint::Nonnegative {
             a: t_expanded.add(&cx),
         });
 
@@ -76,11 +76,11 @@ impl CanonContext<'_> {
         let (_, t) = self.new_nonneg_aux_var(shape);
 
         // Constraints: t >= x, t >= -x
-        self.constraints.push(ConeConstraint::NonNeg {
+        self.constraints.push(ConeConstraint::Nonnegative {
             a: t.add(&cx.neg()),
         });
         self.constraints
-            .push(ConeConstraint::NonNeg { a: t.add(&cx) });
+            .push(ConeConstraint::Nonnegative { a: t.add(&cx) });
 
         CanonExpr::Linear(t)
     }
@@ -93,7 +93,7 @@ impl CanonContext<'_> {
         let (_, t) = self.new_nonneg_aux_var(shape);
 
         // Constraint: t >= x, i.e., t - x >= 0
-        self.constraints.push(ConeConstraint::NonNeg {
+        self.constraints.push(ConeConstraint::Nonnegative {
             a: t.add(&cx.neg()),
         });
 
@@ -131,7 +131,7 @@ impl CanonContext<'_> {
             for e in exprs {
                 let ce = self.canonicalize_expr(e, false).as_linear().clone();
                 // t >= x_i, i.e., t - x_i >= 0
-                self.constraints.push(ConeConstraint::NonNeg {
+                self.constraints.push(ConeConstraint::Nonnegative {
                     a: t.add(&ce.neg()),
                 });
             }
@@ -142,7 +142,7 @@ impl CanonContext<'_> {
         for e in &exprs {
             let ce = self.canonicalize_expr(e, false).as_linear().clone();
             // t >= x_i, i.e., t - x_i >= 0
-            self.constraints.push(ConeConstraint::NonNeg {
+            self.constraints.push(ConeConstraint::Nonnegative {
                 a: t.add(&ce.neg()),
             });
         }
@@ -175,7 +175,7 @@ impl CanonContext<'_> {
             for e in exprs {
                 let ce = self.canonicalize_expr(e, false).as_linear().clone();
                 // t <= x_i, i.e., x_i - t >= 0
-                self.constraints.push(ConeConstraint::NonNeg {
+                self.constraints.push(ConeConstraint::Nonnegative {
                     a: ce.add(&t.neg()),
                 });
             }
@@ -186,7 +186,7 @@ impl CanonContext<'_> {
         for e in &exprs {
             let ce = self.canonicalize_expr(e, false).as_linear().clone();
             // t <= x_i, i.e., x_i - t >= 0
-            self.constraints.push(ConeConstraint::NonNeg {
+            self.constraints.push(ConeConstraint::Nonnegative {
                 a: ce.add(&t.neg()),
             });
         }
@@ -195,8 +195,7 @@ impl CanonContext<'_> {
     }
 
     pub(super) fn canonicalize_exp(&mut self, x: &Expr) -> CanonExpr {
-        // exp(x): Introduce t, add ExpCone(x, 1, t) meaning t >= exp(x)
-        // Each element requires its own exponential cone constraint
+        // Place each (x, 1, t) in the exponential cone to enforce t >= exp(x).
         let cx = self.canonicalize_expr(x, false).as_linear().clone();
 
         // Create auxiliary variable t for the result
@@ -211,7 +210,7 @@ impl CanonContext<'_> {
             let one_scalar = LinExpr::scalar(1.0);
 
             // (x_i, 1, t_i) in K_{exp} means t_i >= exp(x_i)
-            self.constraints.push(ConeConstraint::ExpCone {
+            self.constraints.push(ConeConstraint::Exponential {
                 x: xi,
                 y: one_scalar,
                 z: ti,
@@ -222,8 +221,7 @@ impl CanonContext<'_> {
     }
 
     pub(super) fn canonicalize_log(&mut self, x: &Expr) -> CanonExpr {
-        // log(x): Introduce t, add ExpCone(t, 1, x) meaning t <= log(x)
-        // Each element requires its own exponential cone constraint
+        // Place each (t, 1, x) in the exponential cone to enforce t <= log(x).
         let cx = self.canonicalize_expr(x, false).as_linear().clone();
 
         // Create auxiliary variable t for the result
@@ -239,7 +237,7 @@ impl CanonContext<'_> {
 
             // (t_i, 1, x_i) in K_{exp} means 1 * exp(t_i/1) <= x_i
             // which simplifies to exp(t_i) <= x_i, so t_i <= log(x_i)
-            self.constraints.push(ConeConstraint::ExpCone {
+            self.constraints.push(ConeConstraint::Exponential {
                 x: ti,
                 y: one_scalar,
                 z: xi,
@@ -268,7 +266,7 @@ impl CanonContext<'_> {
             // (t_i, x_i, 1) in K_{exp} means x_i * exp(t_i/x_i) <= 1
             // i.e., exp(t_i/x_i) <= 1/x_i, i.e., t_i/x_i <= -log(x_i)
             // i.e., t_i <= -x_i * log(x_i) = entropy(x_i)
-            self.constraints.push(ConeConstraint::ExpCone {
+            self.constraints.push(ConeConstraint::Exponential {
                 x: ti,
                 y: xi,
                 z: one_scalar,
@@ -299,7 +297,7 @@ impl CanonContext<'_> {
 
         if kind == PowerKind::Convex {
             self.constraints
-                .push(ConeConstraint::NonNeg { a: cx.clone() });
+                .push(ConeConstraint::Nonnegative { a: cx.clone() });
         }
 
         // Create auxiliary variable t for the result
@@ -314,14 +312,14 @@ impl CanonContext<'_> {
 
             let cone = match kind {
                 // (x, 1, t) in K_pow(p) means 0 <= t <= x^p.
-                PowerKind::Concave => ConeConstraint::PowerCone {
+                PowerKind::Concave => ConeConstraint::Power {
                     x: xi,
                     y: one_scalar,
                     z: ti,
                     alpha: p,
                 },
                 // (t, 1, x) in K_pow(1/p) means t >= |x|^p.
-                PowerKind::Even | PowerKind::Convex => ConeConstraint::PowerCone {
+                PowerKind::Even | PowerKind::Convex => ConeConstraint::Power {
                     x: ti,
                     y: one_scalar,
                     z: xi,
@@ -329,13 +327,13 @@ impl CanonContext<'_> {
                 },
                 // Choose the smaller exponent to keep alpha strictly below 1.
                 // Both orientations express t * x^(-p) >= 1.
-                PowerKind::Negative if p >= -1.0 => ConeConstraint::PowerCone {
+                PowerKind::Negative if p >= -1.0 => ConeConstraint::Power {
                     x: xi,
                     y: ti,
                     z: one_scalar,
                     alpha: -p / (1.0 - p),
                 },
-                PowerKind::Negative => ConeConstraint::PowerCone {
+                PowerKind::Negative => ConeConstraint::Power {
                     x: ti,
                     y: xi,
                     z: one_scalar,

@@ -349,8 +349,8 @@ mod tests {
         let id = ExprId::new();
         let x = LinExpr::variable(id, Shape::scalar());
         let constraints = [
-            ConeConstraint::NonNeg { a: x.clone() },
-            ConeConstraint::NonNeg {
+            ConeConstraint::Nonnegative { a: x.clone() },
+            ConeConstraint::Nonnegative {
                 a: x.add(&LinExpr::scalar(-1.0)),
             },
         ];

@@ -184,10 +184,10 @@ fn stuff_constraints(
     for (idx, c) in constraints.iter().enumerate() {
         match c {
             ConeConstraint::Zero { a } => zeros.push((idx, a)),
-            ConeConstraint::NonNeg { a } => nonnegs.push((idx, a)),
-            ConeConstraint::Soc { t, x } => socs.push((idx, t, x)),
-            ConeConstraint::ExpCone { x, y, z } => exps.push((idx, x, y, z)),
-            ConeConstraint::PowerCone { x, y, z, alpha } => powers.push((idx, x, y, z, *alpha)),
+            ConeConstraint::Nonnegative { a } => nonnegs.push((idx, a)),
+            ConeConstraint::SecondOrder { t, x } => socs.push((idx, t, x)),
+            ConeConstraint::Exponential { x, y, z } => exps.push((idx, x, y, z)),
+            ConeConstraint::Power { x, y, z, alpha } => powers.push((idx, x, y, z, *alpha)),
         }
     }
 
@@ -324,26 +324,26 @@ mod tests {
             &[10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
         )));
         let constraints = vec![
-            ConeConstraint::PowerCone {
+            ConeConstraint::Power {
                 x: t.add(&LinExpr::scalar(1.0)),
                 y: t.add(&LinExpr::scalar(2.0)),
                 z: t.add(&LinExpr::scalar(3.0)),
                 alpha: 0.5,
             },
-            ConeConstraint::NonNeg {
+            ConeConstraint::Nonnegative {
                 a: shifted_x.clone(),
             },
-            ConeConstraint::Soc {
+            ConeConstraint::SecondOrder {
                 t: t.add(&LinExpr::scalar(1.0)),
                 x,
             },
-            ConeConstraint::ExpCone {
+            ConeConstraint::Exponential {
                 x: t.clone(),
                 y: t.add(&LinExpr::scalar(1.0)),
                 z: t.add(&LinExpr::scalar(2.0)),
             },
             ConeConstraint::Zero { a: shifted_x },
-            ConeConstraint::NonNeg {
+            ConeConstraint::Nonnegative {
                 a: LinExpr::zeros(Shape::vector(0)),
             },
         ];
@@ -391,20 +391,20 @@ mod tests {
     fn test_constraint_rows_recover_original_cone_constants() {
         // Deliberately mix cone types and repeat cones with different row counts.
         let constraints = vec![
-            ConeConstraint::PowerCone {
+            ConeConstraint::Power {
                 x: LinExpr::scalar(31.0),
                 y: LinExpr::scalar(32.0),
                 z: LinExpr::scalar(33.0),
                 alpha: 0.5,
             },
-            ConeConstraint::NonNeg {
+            ConeConstraint::Nonnegative {
                 a: LinExpr::constant(DMatrix::from_column_slice(2, 2, &[11.0, 12.0, 13.0, 14.0])),
             },
-            ConeConstraint::Soc {
+            ConeConstraint::SecondOrder {
                 t: LinExpr::scalar(21.0),
                 x: LinExpr::constant(DMatrix::from_column_slice(2, 1, &[22.0, 23.0])),
             },
-            ConeConstraint::ExpCone {
+            ConeConstraint::Exponential {
                 x: LinExpr::scalar(41.0),
                 y: LinExpr::scalar(42.0),
                 z: LinExpr::scalar(43.0),
@@ -416,10 +416,10 @@ mod tests {
                     &[51.0, 52.0, 53.0, 54.0, 55.0, 56.0],
                 )),
             },
-            ConeConstraint::NonNeg {
+            ConeConstraint::Nonnegative {
                 a: LinExpr::scalar(61.0),
             },
-            ConeConstraint::Soc {
+            ConeConstraint::SecondOrder {
                 t: LinExpr::scalar(71.0),
                 x: LinExpr::constant(DMatrix::from_column_slice(3, 1, &[72.0, 73.0, 74.0])),
             },
@@ -432,14 +432,14 @@ mod tests {
         for (constraint, rows) in constraints.iter().zip(&stuffed.constraint_rows) {
             let expected: Vec<f64> = match constraint {
                 ConeConstraint::Zero { a } => a.constant.iter().map(|value| -value).collect(),
-                ConeConstraint::NonNeg { a } => a.constant.iter().copied().collect(),
-                ConeConstraint::Soc { t, x } => t
+                ConeConstraint::Nonnegative { a } => a.constant.iter().copied().collect(),
+                ConeConstraint::SecondOrder { t, x } => t
                     .constant
                     .iter()
                     .chain(x.constant.iter())
                     .copied()
                     .collect(),
-                ConeConstraint::ExpCone { x, y, z } | ConeConstraint::PowerCone { x, y, z, .. } => {
+                ConeConstraint::Exponential { x, y, z } | ConeConstraint::Power { x, y, z, .. } => {
                     x.constant
                         .iter()
                         .chain(y.constant.iter())

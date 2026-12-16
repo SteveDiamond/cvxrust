@@ -31,7 +31,7 @@ fn assert_mapped_quadratic(p: &Expr, map: &DMatrix<f64>, expected: &DMatrix<f64>
         .constraints
         .iter()
         .find_map(|constraint| match constraint {
-            ConeConstraint::Soc { x, .. } => Some(x),
+            ConeConstraint::SecondOrder { x, .. } => Some(x),
             _ => None,
         })
         .unwrap();

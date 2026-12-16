@@ -15,7 +15,7 @@ use crate::solver::stuff_problem;
 
 fn sign_attribute_domain_contains(result: &CanonResult, id: ExprId, value: f64) -> bool {
     result.constraints.iter().all(|constraint| {
-        let ConeConstraint::NonNeg { a } = constraint else {
+        let ConeConstraint::Nonnegative { a } = constraint else {
             panic!("expected a variable bound");
         };
         let coeff = &a.coeffs[&id];
@@ -138,7 +138,7 @@ fn test_canonicalize_norm2() {
     let x = variable(5);
     let n = Expr::new(ExprKind::Norm2(x));
     let result = canonicalize(&n, false, &mut VariableDomains::default());
-    // Should have 1 SOC constraint + 1 NonNeg (t >= 0), and 1 aux variable
+    // The auxiliary variable t satisfies t >= 0 and ||x||_2 <= t.
     assert_eq!(result.constraints.len(), 2);
     assert_eq!(result.aux_vars.len(), 1);
 }
@@ -385,7 +385,7 @@ fn test_canonicalize_semidefinite_native_and_cone_agree() {
                     .constraints
                     .iter()
                     .find_map(|constraint| match constraint {
-                        ConeConstraint::Soc { x, .. } => Some(x),
+                        ConeConstraint::SecondOrder { x, .. } => Some(x),
                         _ => None,
                     })
                     .unwrap();
@@ -478,7 +478,7 @@ fn test_canonicalize_power_input_domains_preserve_shape_and_offsets() {
                 .constraints
                 .iter()
                 .filter_map(|constraint| match constraint {
-                    ConeConstraint::NonNeg { a } if a.coeffs.contains_key(&id) => Some(a),
+                    ConeConstraint::Nonnegative { a } if a.coeffs.contains_key(&id) => Some(a),
                     _ => None,
                 })
                 .collect();
@@ -518,7 +518,7 @@ fn test_canonicalize_power_zero_preserves_operand_domains() {
     assert!(linear.coeffs.is_empty());
     assert_abs_diff_eq!(linear.constant, DMatrix::from_element(3, 1, 1.0));
     assert!(result.constraints.iter().any(|constraint| {
-        matches!(constraint, ConeConstraint::NonNeg { a } if a.coeffs.contains_key(&id))
+        matches!(constraint, ConeConstraint::Nonnegative { a } if a.coeffs.contains_key(&id))
     }));
 }
 
@@ -546,7 +546,7 @@ fn test_canonicalize_power_cone_parameters_remain_strictly_inside_unit_interval(
             .constraints
             .iter()
             .filter_map(|constraint| match constraint {
-                ConeConstraint::PowerCone { alpha, .. } => Some(*alpha),
+                ConeConstraint::Power { alpha, .. } => Some(*alpha),
                 _ => None,
             })
             .collect();
