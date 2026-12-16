@@ -3,24 +3,21 @@ Copyright 2026 CVXRust Authors
 SPDX-License-Identifier: Apache-2.0
 */
 
+use crate::canon::{ConeConstraint, VariableDomains, canonicalize};
+use crate::dcp::PsdStatus;
+use crate::prelude::*;
+use crate::sparse::{csc_to_dense, dense_to_csc};
 use approx::assert_abs_diff_eq;
-use cvxrust::canon::{ConeConstraint, VariableDomains, canonicalize};
-use cvxrust::dcp::PsdStatus;
-use cvxrust::prelude::*;
-use cvxrust::sparse::{csc_to_dense, dense_to_csc};
 use nalgebra::DMatrix;
 
-fn representations(matrix: DMatrix<f64>) -> [Expr; 2] {
-    [
-        constant_sparse(dense_to_csc(&matrix)),
-        constant_dmatrix(matrix),
-    ]
+pub(super) fn representations(matrix: DMatrix<f64>) -> [Expr; 2] {
+    [constant(dense_to_csc(&matrix)), constant(matrix)]
 }
 
 fn assert_mapped_quadratic(p: &Expr, map: &DMatrix<f64>, expected: &DMatrix<f64>, sign: f64) {
     let x = variable(map.ncols());
-    let id = x.variable_id().unwrap();
-    let q = quad_form(&matmul(&constant_dmatrix(map.clone()), &x), p);
+    let id = x.id();
+    let q = quad_form(&matmul(&constant(map.clone()), &x), p);
     let native = canonicalize(&q, true, &mut VariableDomains::default())
         .expr
         .into_quadratic();
@@ -34,7 +31,7 @@ fn assert_mapped_quadratic(p: &Expr, map: &DMatrix<f64>, expected: &DMatrix<f64>
         .constraints
         .iter()
         .find_map(|constraint| match constraint {
-            ConeConstraint::SOC { x, .. } => Some(x),
+            ConeConstraint::Soc { x, .. } => Some(x),
             _ => None,
         })
         .unwrap();
@@ -85,12 +82,11 @@ fn disconnected_and_interleaved_blocks_preserve_quadratics() -> Result<()> {
                 assert_mapped_quadratic(&p, &map, &(&small * sign), sign);
 
                 let y = variable(());
-                let z = matmul(&constant_dmatrix(map.columns(0, 1).into_owned()), &y);
+                let z = matmul(&constant(map.columns(0, 1).into_owned()), &y);
                 let q = quad_form(&z, &p);
                 let bound = if sign > 0.0 { q.le(2.0) } else { q.ge(-2.0) };
                 let solution = Problem::maximize(y.clone())
-                    .constraint(bound)
-                    .build()
+                    .subject_to([bound])
                     .solve()
                     .unwrap();
                 assert_eq!(solution.status, SolveStatus::Optimal);
@@ -152,11 +148,10 @@ fn connected_small_positive_directions_survive_permutations() -> Result<()> {
                     );
                     assert_mapped_quadratic(&p, &map, &DMatrix::from_element(1, 1, sign), sign);
                     let y = variable(());
-                    let q = quad_form(&matmul(&constant_dmatrix(map.clone()), &y), &p);
+                    let q = quad_form(&matmul(&constant(map.clone()), &y), &p);
                     let bound = if sign > 0.0 { q.le(1.0) } else { q.ge(-1.0) };
                     let solution = Problem::maximize(y.clone())
-                        .constraint(bound)
-                        .build()
+                        .subject_to([bound])
                         .solve()
                         .unwrap();
                     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -218,11 +213,7 @@ fn mixed_sign_blocks_use_the_global_spectral_tolerance() {
                     );
                 } else {
                     assert_eq!(status, PsdStatus::Neither);
-                    assert!(
-                        !Problem::minimize(quad_form(&variable(4), &p))
-                            .build()
-                            .is_dcp()
-                    );
+                    assert!(!Problem::minimize(quad_form(&variable(4), &p)).is_dcp());
                 }
             }
         }
