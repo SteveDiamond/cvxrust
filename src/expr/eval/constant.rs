@@ -61,6 +61,21 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
     }
     use Step::{Fold, Visit};
 
+    if let Some(value) = expr.constant_value() {
+        return all_entries(value, f64::is_finite).then(|| Value(value.clone()));
+    }
+
+    // Skip variable-dependent trees before checking storage. Checking each
+    // matrix product's shape would otherwise revisit every nested product.
+    let mut has_variable = false;
+    expr.visit_if(&mut |node| {
+        has_variable |= node.is_variable();
+        !has_variable
+    });
+    if has_variable {
+        return None;
+    }
+
     // Keep pending operations on the heap. Fold in operand order so domain
     // errors and nonfinite intermediate results retain their usual meaning.
     let mut pending = vec![Visit(expr)];

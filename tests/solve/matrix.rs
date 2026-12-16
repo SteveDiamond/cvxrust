@@ -10,6 +10,21 @@ use cvxrust::prelude::*;
 use nalgebra::DMatrix;
 
 #[test]
+fn nested_matrix_products_retain_the_variable() -> Result<()> {
+    let x = variable(2);
+    let swap = constant(DMatrix::from_row_slice(2, 2, &[0.0, 1.0, 1.0, 0.0]));
+    let swapped = (0..51).fold(x.clone(), |v, _| matmul(&swap, &v));
+    let solution = Problem::minimize(sum(&x))
+        .subject_to([swapped.ge(vec![2.0, 3.0])])
+        .solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    let point = x.value(&solution)?;
+    assert!((point[(0, 0)] - 3.0).abs() < TOL);
+    assert!((point[(1, 0)] - 2.0).abs() < TOL);
+    Ok(())
+}
+
+#[test]
 fn reductions_reject_incompatible_products() {
     for x in [variable(3), ones(3)] {
         let product = matmul(&eye(2), &x);
