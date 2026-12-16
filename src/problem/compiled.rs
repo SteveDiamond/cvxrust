@@ -216,16 +216,25 @@ impl CompiledProblem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atoms::{norm2, sum, sum_squares};
+    use crate::atoms::{norm2, quad_form, sum, sum_squares};
+    use crate::constraints::Constraint;
     use crate::expr::{constant, variable};
     use crate::solver::SolveStatus;
+    use nalgebra::DMatrix;
 
     #[test]
     fn primal_recovery_omits_all_auxiliary_variables() -> Result<()> {
+        let rank_one = DMatrix::from_element(2, 2, 1.0);
         for model in [
             Problem::minimize(constant(3.0)),
             Problem::maximize(-sum_squares(&constant(vec![1.0, 2.0]))),
+            Problem::minimize(quad_form(&constant(vec![1.0, 2.0]), &constant(rank_one))),
             Problem::minimize(constant(0.0)).subject_to([constant(1.0).ge(0.0)]),
+            Problem::minimize(constant(4.0)).subject_to([
+                constant(vec![1.0, 2.0]).ge(0.0),
+                constant(2.0).eq(2.0),
+                Constraint::soc(constant(5.0), constant(vec![3.0, 4.0])),
+            ]),
         ] {
             let compiled = model.compile()?;
             let solution = compiled.solve()?;
@@ -260,6 +269,26 @@ mod tests {
         assert_eq!(model.variable_columns(x.id()), Some(0..2));
         assert_eq!(solution.primal.as_ref().unwrap().len(), 1);
         assert!(solution.primal(x.id()).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn infeasible_constant_constraints_have_no_primal_iterate() -> Result<()> {
+        for constraint in [
+            constant(1.0).eq(2.0),
+            constant(vec![1.0, -1.0]).ge(0.0),
+            Constraint::soc(constant(4.0), constant(vec![3.0, 4.0])),
+        ] {
+            let compiled = Problem::minimize(constant(7.0))
+                .subject_to([constraint])
+                .compile()?;
+            assert!(compiled.data.var_map.positions.is_empty());
+            let solution = compiled.solve()?;
+            assert_eq!(solution.status, SolveStatus::Infeasible);
+            assert!(solution.primal.is_none());
+            assert!(solution.raw_dual.is_none());
+            assert!(solution.dual.is_empty());
+        }
         Ok(())
     }
 
