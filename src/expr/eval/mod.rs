@@ -38,7 +38,7 @@ pub trait Evaluable {
 
 // A vector of length n and an n x 1 matrix have the same storage dimensions.
 fn check_shape(array: &Array, expected: &Shape) -> crate::Result<()> {
-    expected.validate_rank()?;
+    expected.validate_storage()?;
     let dimensions = match array {
         Array::Scalar(_) => (1, 1),
         Array::Dense(m) => m.shape(),

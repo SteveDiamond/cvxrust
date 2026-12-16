@@ -47,11 +47,22 @@ impl Shape {
         self.0.len()
     }
 
-    pub(crate) fn validate_rank(&self) -> crate::Result<()> {
+    pub(crate) fn validate_storage(&self) -> crate::Result<()> {
         if self.ndim() > 2 {
             return Err(crate::CvxError::InvalidProblem(format!(
                 "Expected a scalar, vector, or matrix, got dimensions {:?}",
                 self.dims()
+            )));
+        }
+        // A reduction of an empty matrix can still need one entry per row or column.
+        if self
+            .rows()
+            .max(1)
+            .checked_mul(self.cols().max(1))
+            .is_none_or(|size| std::alloc::Layout::array::<f64>(size).is_err())
+        {
+            return Err(crate::CvxError::InvalidProblem(format!(
+                "Shape {self} is too large to represent"
             )));
         }
         Ok(())
@@ -160,11 +171,13 @@ impl Shape {
     }
 
     pub(crate) fn try_matmul(&self, other: &Shape) -> crate::Result<Shape> {
-        self.matmul(other).ok_or_else(|| {
+        let shape = self.matmul(other).ok_or_else(|| {
             crate::CvxError::InvalidProblem(format!(
                 "cannot matrix-multiply shapes {self} and {other}"
             ))
-        })
+        })?;
+        shape.validate_storage()?;
+        Ok(shape)
     }
 
     /// Return the result shape for cvxrust element-wise affine broadcasting.

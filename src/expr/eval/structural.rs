@@ -12,7 +12,7 @@ use super::affine::arr_to_dense;
 use crate::expr::{IndexSpec, Shape};
 
 pub(super) fn eval_promote(a: Array, shape: &Shape) -> crate::Result<Array> {
-    shape.validate_rank()?;
+    shape.validate_storage()?;
     let scalar = a.scalar_entry().ok_or_else(|| {
         crate::CvxError::InvalidProblem("Only scalar expressions can be promoted".into())
     })?;
@@ -24,7 +24,7 @@ pub(super) fn eval_promote(a: Array, shape: &Shape) -> crate::Result<Array> {
 }
 
 pub(super) fn eval_reshape(a: Array, shape: &Shape) -> crate::Result<Array> {
-    shape.validate_rank()?;
+    shape.validate_storage()?;
     let flat: Vec<f64> = match a {
         Array::Scalar(v) => vec![v],
         Array::Dense(m) => m.iter().cloned().collect(),

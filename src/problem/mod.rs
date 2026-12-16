@@ -68,26 +68,33 @@ fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<
         }
         validation = match node.kind() {
             ExprKind::Variable(v) => {
-                validate_shape(&v.shape, shapes.insert(node.id(), v.shape.clone()))
+                validate_variable_shape(&v.shape, shapes.insert(node.id(), v.shape.clone()))
             }
-            ExprKind::Constant(c) => validate_shape(&c.shape, None),
+            ExprKind::Constant(c) => c.shape.validate_storage(),
+            ExprKind::MatMul(a, b) => validate_matmul(a, b),
             ExprKind::QuadOverLin(_, y) => validate_scalar(y, "quad_over_lin denominator"),
-            ExprKind::Promote(_, shape) | ExprKind::Reshape(_, shape) => {
-                validate_shape(shape, None)
-            }
+            ExprKind::Promote(_, shape) | ExprKind::Reshape(_, shape) => shape.validate_storage(),
             ExprKind::Index(source, spec) => source
                 .try_shape()
                 .and_then(|shape| spec.validate_for(&shape)),
             ExprKind::Sum(_, Some(_))
             | ExprKind::VStack(_)
             | ExprKind::HStack(_)
-            | ExprKind::Diag(_) => node
-                .try_shape()
-                .and_then(|shape| validate_shape(&shape, None)),
+            | ExprKind::Diag(_) => node.try_shape().and_then(|shape| shape.validate_storage()),
             _ => Ok(()),
         };
     });
     validation
+}
+
+// Check the product before DCP analysis can fold its operands or their domains.
+fn validate_matmul(a: &Expr, b: &Expr) -> Result<()> {
+    let left = a.try_shape()?;
+    let right = b.try_shape()?;
+    let shape = left.matmul(&right).ok_or_else(|| {
+        CvxError::NotDcp(format!("cannot matrix-multiply shapes {left} and {right}"))
+    })?;
+    shape.validate_storage()
 }
 
 fn validate_scalar(expr: &Expr, name: &str) -> Result<()> {
@@ -100,19 +107,8 @@ fn validate_scalar(expr: &Expr, name: &str) -> Result<()> {
     }
 }
 
-fn validate_shape(shape: &Shape, previous: Option<Shape>) -> Result<()> {
-    shape.validate_rank()?;
-    // A reduction of an empty matrix can still need one entry per row or column.
-    if shape
-        .rows()
-        .max(1)
-        .checked_mul(shape.cols().max(1))
-        .is_none_or(|size| std::alloc::Layout::array::<f64>(size).is_err())
-    {
-        return Err(CvxError::InvalidProblem(format!(
-            "Shape {shape} is too large to represent"
-        )));
-    }
+fn validate_variable_shape(shape: &Shape, previous: Option<Shape>) -> Result<()> {
+    shape.validate_storage()?;
     if let Some(previous) = previous {
         if (previous.rows(), previous.cols()) != (shape.rows(), shape.cols()) {
             return Err(CvxError::InvalidProblem(format!(

@@ -24,6 +24,48 @@ fn reductions_reject_incompatible_products() {
 }
 
 #[test]
+fn invalid_domains_cannot_hide_incompatible_products() {
+    let product = matmul(&log(&zeros(2)), &ones((1, 2)));
+    for problem in [
+        Problem::minimize(sum(&product)),
+        Problem::minimize(constant(0.0)).subject_to([Constraint::soc(constant(1.0), product)]),
+    ] {
+        assert!(matches!(problem.validate(), Err(CvxError::NotDcp(_))));
+        assert!(matches!(problem.compile(), Err(CvxError::NotDcp(_))));
+        assert!(matches!(problem.solve(), Err(CvxError::NotDcp(_))));
+    }
+}
+
+#[test]
+fn empty_operands_cannot_hide_oversized_products() -> Result<()> {
+    // Both operands have zero entries, but the product needs n^2 entries.
+    let n = 1usize << (usize::BITS / 2);
+    let constant_product = matmul(&zeros((n, 0)), &zeros((0, n)));
+    let context = Problem::minimize(constant(0.0)).solve()?;
+    assert_eq!(context.status, SolveStatus::Optimal);
+    assert!(matches!(
+        constant_product.value(&context),
+        Err(CvxError::InvalidProblem(_))
+    ));
+    for product in [
+        constant_product,
+        matmul(&variable((n, 0)), &zeros((0, n))),
+        matmul(&zeros((n, 0)), &variable((0, n))),
+    ] {
+        let problem = Problem::minimize(sum(&product));
+        assert!(matches!(
+            problem.validate(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+        assert!(matches!(
+            problem.compile(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn single_operand_stacks_preserve_the_column_axis() -> Result<()> {
     for (x, values, expected) in [
         (variable(()), constant(3.0), 3.0),
