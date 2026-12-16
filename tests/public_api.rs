@@ -68,6 +68,23 @@ fn nonfinite_conic_data_is_rejected_before_solving() {
 }
 
 #[test]
+fn sparse_norms_reject_nonfinite_totals_before_assembly() {
+    for value in [f64::NAN, f64::MAX] {
+        let matrix =
+            CscMatrix::try_from_csc_data(2, 2, vec![0, 2, 3], vec![0, 1, 1], vec![value; 3])
+                .unwrap();
+        let x = constant(matrix);
+        for order in [1.0, f64::INFINITY] {
+            let problem = Problem::minimize(norm(&x, order));
+            assert!(matches!(
+                problem.compile(),
+                Err(CvxError::InvalidProblem(_))
+            ));
+        }
+    }
+}
+
+#[test]
 fn vector_rank_survives_when_constant_folding_is_unavailable() -> Result<()> {
     for excluded in [f64::INFINITY, f64::NAN] {
         let diagonal = diag(&constant(vec![excluded, 2.0]));

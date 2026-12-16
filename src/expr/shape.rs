@@ -47,13 +47,18 @@ impl Shape {
         self.0.len()
     }
 
-    pub(crate) fn validate_storage(&self) -> crate::Result<()> {
+    pub(crate) fn validate_rank(&self) -> crate::Result<()> {
         if self.ndim() > 2 {
             return Err(crate::CvxError::InvalidProblem(format!(
                 "Expected a scalar, vector, or matrix, got dimensions {:?}",
                 self.dims()
             )));
         }
+        Ok(())
+    }
+
+    pub(crate) fn validate_storage(&self) -> crate::Result<()> {
+        self.validate_rank()?;
         // A reduction of an empty matrix can still need one entry per row or column.
         if self
             .rows()

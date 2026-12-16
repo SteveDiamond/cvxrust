@@ -651,15 +651,19 @@ fn sparse_matrix_norms_sum_only_stored_entries() -> Result<()> {
         vec![-3.0, 4.0, -5.0],
     )
     .unwrap();
-    let x = constant(matrix);
-    let ctx = TestCtx(HashMap::new());
+    let x = constant(matrix.clone());
+    let y = variable((rows, 2));
+    let ctx = TestCtx(HashMap::from([(y.id(), Array::Sparse(matrix))]));
     for (p, expected) in [(1.0, 7.0), (f64::INFINITY, 9.0)] {
         let expr = norm(&x, p);
         assert!((expr.value(&ctx)?.as_scalar()? - expected).abs() < 1e-12);
+        assert!((norm(&y, p).value(&ctx)?.as_scalar()? - expected).abs() < 1e-12);
         let Some(ConstantEvaluation::Value(folded)) = evaluate_constant(&expr) else {
             panic!("expected a finite matrix norm");
         };
         assert!((folded.as_scalar()? - expected).abs() < 1e-12);
+        let compiled = Problem::minimize(expr).compile()?;
+        assert!((compiled.objective_offset() - expected).abs() < 1e-12);
     }
     Ok(())
 }

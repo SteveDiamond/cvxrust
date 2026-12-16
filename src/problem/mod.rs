@@ -14,7 +14,8 @@ use std::collections::HashMap;
 
 use crate::constraints::{Constraint, ConstraintId, ConstraintKind};
 use crate::error::{CvxError, Result};
-use crate::expr::{Expr, ExprId, ExprKind, Shape};
+use crate::expr::eval::evaluate_constant;
+use crate::expr::{Array, Expr, ExprId, ExprKind, Shape};
 use crate::solver::{Settings, Solution, SolveStatus};
 
 pub use crate::solver::Cone;
@@ -62,11 +63,26 @@ fn sorted_variables(shapes: VariableShapes) -> Vec<(ExprId, Shape)> {
 
 fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<()> {
     let mut validation = Ok(());
-    expr.visit(&mut |node| {
+    expr.visit_if(&mut |node| {
         if validation.is_err() {
-            return;
+            return false;
         }
         validation = match node.kind() {
+            // Sparse literal norms fold to scalars without any dense matrix.
+            // A nonfinite result must not fall back to a dense cone formulation.
+            ExprKind::Norm1(x)
+            | ExprKind::Norm2(x)
+            | ExprKind::NormInf(x)
+            | ExprKind::MatrixNorm(x, _)
+                if matches!(x.constant_value(), Some(Array::Sparse(_))) =>
+            {
+                if evaluate_constant(node).is_none() {
+                    validation = Err(CvxError::InvalidProblem(
+                        "A sparse matrix norm is nonfinite".into(),
+                    ));
+                }
+                return false;
+            }
             ExprKind::Variable(v) => {
                 validate_variable_shape(&v.shape, shapes.insert(node.id(), v.shape.clone()))
             }
@@ -83,6 +99,7 @@ fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<
             | ExprKind::Diag(_) => node.try_shape().and_then(|shape| shape.validate_storage()),
             _ => Ok(()),
         };
+        validation.is_ok()
     });
     validation
 }

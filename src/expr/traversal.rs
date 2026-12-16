@@ -13,7 +13,17 @@ impl Expr {
     /// Shared subexpressions and clones with the same ID are visited repeatedly
     /// so callers can observe all occurrence-specific metadata.
     pub(crate) fn visit(&self, on_node: &mut impl FnMut(&Expr)) {
-        on_node(self);
+        self.visit_if(&mut |node| {
+            on_node(node);
+            true
+        });
+    }
+
+    /// Visit each node in preorder, skipping its children when the callback returns false.
+    pub(crate) fn visit_if(&self, descend: &mut impl FnMut(&Expr) -> bool) {
+        if !descend(self) {
+            return;
+        }
         match self.kind() {
             ExprKind::Variable(_) | ExprKind::Constant(_) => {}
 
@@ -22,8 +32,8 @@ impl Expr {
             | ExprKind::MatMul(a, b)
             | ExprKind::QuadForm(a, b)
             | ExprKind::QuadOverLin(a, b) => {
-                a.visit(on_node);
-                b.visit(on_node);
+                a.visit_if(descend);
+                b.visit_if(descend);
             }
             ExprKind::Neg(a)
             | ExprKind::Promote(a, _)
@@ -46,14 +56,14 @@ impl Expr {
             | ExprKind::Power(a, _)
             | ExprKind::Cumsum(a, _)
             | ExprKind::Diag(a) => {
-                a.visit(on_node);
+                a.visit_if(descend);
             }
             ExprKind::VStack(exprs)
             | ExprKind::HStack(exprs)
             | ExprKind::Maximum(exprs)
             | ExprKind::Minimum(exprs) => {
                 for e in exprs {
-                    e.visit(on_node);
+                    e.visit_if(descend);
                 }
             }
         }
