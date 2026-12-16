@@ -31,6 +31,7 @@ fn solve(problem: Problem, expected: f64) -> Solution {
             .objective
             .expr()
             .value(&solution)
+            .unwrap()
             .as_scalar()
             .unwrap(),
         expected,
@@ -76,7 +77,7 @@ fn singular_diagonal_objectives() {
                 Problem::maximize(q)
             };
             let solution = solve(problem.constraint(x.ge(1.0)).build(), sign);
-            let values = x.value(&solution);
+            let values = x.value(&solution).unwrap();
             assert_abs_diff_eq!(values[(0, 0)], 1.0, epsilon = 1e-5);
             assert!(values[(1, 0)] >= 1.0 - 1e-5);
         }
@@ -84,7 +85,7 @@ fn singular_diagonal_objectives() {
 }
 
 #[test]
-fn rank_one_objectives_constraints_and_composition() {
+fn rank_one_objectives_constraints_and_composition() -> Result<()> {
     for sign in [1.0, -1.0] {
         for p in representations(DMatrix::from_element(2, 2, sign)) {
             let x = variable(2);
@@ -103,11 +104,7 @@ fn rank_one_objectives_constraints_and_composition() {
                     .build(),
                 2.0,
             );
-            assert_abs_diff_eq!(
-                q.value(&solution).as_scalar().unwrap(),
-                4.0 * sign,
-                epsilon = 1e-5
-            );
+            assert_abs_diff_eq!(q.value(&solution)?.as_scalar()?, 4.0 * sign, epsilon = 1e-5);
 
             let (problem, expected) = if sign > 0.0 {
                 (Problem::minimize(max2(&q, &constant(1.0))), 4.0)
@@ -117,10 +114,11 @@ fn rank_one_objectives_constraints_and_composition() {
             solve(problem.constraint(x.ge(1.0)).build(), expected);
         }
     }
+    Ok(())
 }
 
 #[test]
-fn singular_gram_forms_survive_permutations() {
+fn singular_gram_forms_survive_permutations() -> Result<()> {
     let a = DMatrix::from_row_slice(2, 3, &[5.0, 0.0, 9.0, 4.0, 1.0, -10.0]);
     let matrix = a.transpose() * a;
     for order in [
@@ -162,14 +160,15 @@ fn singular_gram_forms_survive_permutations() {
                     q.ge(-221.0)
                 };
                 let solution = solve(Problem::maximize(t.clone()).constraint(bound).build(), 1.0);
-                assert_abs_diff_eq!(solution.value(&t), 1.0, epsilon = 1e-5);
+                assert_abs_diff_eq!(t.value(&solution)?.as_scalar()?, 1.0, epsilon = 1e-5);
             }
         }
     }
+    Ok(())
 }
 
 #[test]
-fn singular_gram_cone_constraints() {
+fn singular_gram_cone_constraints() -> Result<()> {
     let a = DMatrix::from_row_slice(2, 3, &[4.0, -1.0, 2.0, -1.0, 5.0, 4.0]);
     let matrix = a.transpose() * a;
     let expected = 1.0 / 1108.0_f64.sqrt();
@@ -183,18 +182,15 @@ fn singular_gram_cone_constraints() {
                 Problem::maximize(t.clone()).constraint(bound).build(),
                 expected,
             );
-            assert_abs_diff_eq!(solution.value(&t), expected, epsilon = 1e-5);
-            assert_abs_diff_eq!(
-                q.value(&solution).as_scalar().unwrap(),
-                sign,
-                epsilon = 1e-5
-            );
+            assert_abs_diff_eq!(t.value(&solution)?.as_scalar()?, expected, epsilon = 1e-5);
+            assert_abs_diff_eq!(q.value(&solution)?.as_scalar()?, sign, epsilon = 1e-5);
         }
     }
+    Ok(())
 }
 
 #[test]
-fn singular_affine_maps_and_multiple_variables() {
+fn singular_affine_maps_and_multiple_variables() -> Result<()> {
     for sign in [1.0, -1.0] {
         for p in representations(diagonal(&[sign, 2.0 * sign, 0.0])) {
             let u = variable(());
@@ -215,8 +211,8 @@ fn singular_affine_maps_and_multiple_variables() {
                 Problem::maximize(objective)
             };
             let solution = solve(problem.build(), sign * 21.0 / 8.0);
-            assert_abs_diff_eq!(solution.value(&u), -9.0 / 8.0, epsilon = 1e-5);
-            assert_abs_diff_eq!(solution.value(&v), 5.0 / 8.0, epsilon = 1e-5);
+            assert_abs_diff_eq!(u.value(&solution)?.as_scalar()?, -9.0 / 8.0, epsilon = 1e-5);
+            assert_abs_diff_eq!(v.value(&solution)?.as_scalar()?, 5.0 / 8.0, epsilon = 1e-5);
 
             let bound = if sign > 0.0 { q.le(1.0) } else { q.ge(-1.0) };
             solve(
@@ -225,6 +221,7 @@ fn singular_affine_maps_and_multiple_variables() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -426,7 +423,7 @@ fn sparse_identity_and_one_by_one_matrices() {
 }
 
 #[test]
-fn small_positive_directions_remain_active() {
+fn small_positive_directions_remain_active() -> Result<()> {
     for p in representations(diagonal(&[1.0, 1e-18, 0.0])) {
         let x = variable(());
         let z = vstack(vec![constant(0.0), 1e9 * &x, constant(0.0)]);
@@ -437,17 +434,18 @@ fn small_positive_directions_remain_active() {
                 .build(),
             -1.0,
         );
-        assert_abs_diff_eq!(solution.value(&x), 1.0, epsilon = 1e-5);
+        assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 1.0, epsilon = 1e-5);
         let solution = solve(
             Problem::maximize(x.clone()).constraint(q.le(1.0)).build(),
             1.0,
         );
-        assert_abs_diff_eq!(q.value(&solution).as_scalar().unwrap(), 1.0, epsilon = 1e-5);
+        assert_abs_diff_eq!(q.value(&solution)?.as_scalar()?, 1.0, epsilon = 1e-5);
     }
+    Ok(())
 }
 
 #[test]
-fn roundoff_projection_agrees_in_native_and_cone_forms() {
+fn roundoff_projection_agrees_in_native_and_cone_forms() -> Result<()> {
     for sign in [1.0, -1.0] {
         for p in representations(diagonal(&[sign, -sign * 1e-15])) {
             let z = constant_vec(vec![0.0, 1e8]);
@@ -486,13 +484,14 @@ fn roundoff_projection_agrees_in_native_and_cone_forms() {
                 assert_abs_diff_eq!(canonical_value, 0.0, epsilon = 1e-5);
 
                 let solution = solve(problem, expected);
-                let evaluated = q.value(&solution).as_scalar().unwrap();
+                let evaluated = q.value(&solution)?.as_scalar()?;
                 assert_abs_diff_eq!(evaluated, -sign * 1000.0, epsilon = 1e-8);
                 let error_bound = 16.0 * 2.0 * f64::EPSILON * 100.0 * 1e16;
                 assert!((canonical_value - evaluated).abs() <= error_bound);
             }
         }
     }
+    Ok(())
 }
 
 #[test]

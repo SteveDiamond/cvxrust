@@ -62,7 +62,7 @@ fn assert_direct_elementwise_values(
         expanded_a.zip_map(expanded_b, f64::min),
     ];
     for (expression, expected) in direct_elementwise(a, b).into_iter().zip(expected) {
-        let actual = affine::arr_to_dense(expression.eval(ctx).unwrap());
+        let actual = affine::arr_to_dense(expression.value(ctx).unwrap());
         assert_eq!(actual.shape(), expected.shape());
         assert!((actual - expected).norm() < 1e-12);
     }
@@ -130,7 +130,7 @@ fn test_eval_direct_extrema_broadcast_multiple_and_nested_arguments() {
     ] {
         let expected = DMatrix::from_vec(2, 3, expected);
         for expression in [direct, nested] {
-            let actual = affine::arr_to_dense(expression.eval(&ctx).unwrap());
+            let actual = affine::arr_to_dense(expression.value(&ctx).unwrap());
             assert_eq!(actual.shape(), expected.shape());
             assert!((actual - &expected).norm() < 1e-12);
         }
@@ -152,7 +152,7 @@ fn test_eval_direct_elementwise_preserves_vector_shape_rules() {
     ] {
         for expression in direct_elementwise(&vector, &other) {
             assert!(matches!(
-                expression.eval(&ctx),
+                expression.value(&ctx),
                 Err(CvxError::InvalidProblem(_))
             ));
         }
@@ -168,27 +168,72 @@ fn test_eval_direct_elementwise_rejects_mismatched_context_shape() {
     )]));
     for expression in direct_elementwise(&x, &constant(2.0)) {
         assert!(matches!(
-            expression.eval(&ctx),
+            expression.value(&ctx),
             Err(CvxError::InvalidProblem(_))
         ));
     }
 }
 
 #[test]
+fn test_eval_rejects_mismatched_variable_values() {
+    let x = variable(2);
+    for binding in [Array::Scalar(1.0), Array::Dense(DMatrix::zeros(1, 2))] {
+        let ctx = TestCtx(HashMap::from([(x.variable_id().unwrap(), binding)]));
+        for expr in [&x, &norm2(&x)] {
+            assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+        }
+    }
+}
+
+#[test]
+fn test_eval_rejects_variables_with_more_than_two_axes() {
+    for k in [0, 1, 2] {
+        let x = variable(vec![1, 1, k]);
+        let ctx = TestCtx(HashMap::from([(
+            x.variable_id().unwrap(),
+            Array::Scalar(3.0),
+        )]));
+        for expr in [&x, &sum(&x)] {
+            assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
+        }
+    }
+}
+
+#[test]
+fn test_eval_rejects_targets_with_more_than_two_axes() {
+    let (x, ctx) = make_var_scalar(3.0);
+    for k in [0, 1, 2] {
+        let shape = vec![1, 1, k];
+        for expr in [
+            promote(&x, shape.clone()),
+            promote(&constant(3.0), shape.clone()),
+            reshape(&ones(k), shape.clone()),
+            ones(shape.clone()),
+            zeros(shape.clone()),
+        ] {
+            assert_eq!(expr.shape().dims(), shape);
+            for value in [expr.value(&ctx), sum(&expr).value(&ctx)] {
+                assert!(matches!(value, Err(CvxError::InvalidProblem(_))));
+            }
+        }
+    }
+}
+
+#[test]
 fn test_eval_variable() {
     let (x, ctx) = make_var_scalar(3.0);
-    assert_eq!(x.value(&ctx)[(0, 0)], 3.0);
+    assert_eq!(x.value(&ctx).unwrap()[(0, 0)].to_bits(), 3.0_f64.to_bits());
 }
 
 #[test]
 fn test_eval_constant() {
     let c = constant(5.0);
     let (_, ctx) = make_var_scalar(0.0);
-    assert_eq!(c.value(&ctx)[(0, 0)], 5.0);
+    assert_eq!(c.value(&ctx).unwrap()[(0, 0)].to_bits(), 5.0_f64.to_bits());
 }
 
 #[test]
-fn test_eval_matmul_preserves_declared_shapes() {
+fn test_eval_matmul_preserves_declared_shapes() -> Result<()> {
     for (a_shape, a_values, b_shape, b_values, expected_values) in [
         (
             Shape::vector(3),
@@ -253,7 +298,7 @@ fn test_eval_matmul_preserves_declared_shapes() {
                 (a.variable_id().unwrap(), values(&a_shape, a_values.clone())),
                 (b.variable_id().unwrap(), values(&b_shape, b_values.clone())),
             ]));
-            let actual = expression.eval(&ctx).unwrap();
+            let actual = expression.value(&ctx)?;
             if shape.is_scalar() {
                 assert!(matches!(actual, Array::Scalar(_)));
             }
@@ -261,11 +306,12 @@ fn test_eval_matmul_preserves_declared_shapes() {
             assert_eq!(actual.shape(), expected.shape());
             assert!((actual - &expected).norm() < 1e-12);
             if shape.is_vector() {
-                let reduced = sum_axis(&expression, 0).eval(&ctx).unwrap();
-                assert!((reduced.as_scalar().unwrap() - expected.sum()).abs() < 1e-12);
+                let reduced = sum_axis(&expression, 0).value(&ctx)?;
+                assert!((reduced.as_scalar()? - expected.sum()).abs() < 1e-12);
             }
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -288,7 +334,7 @@ fn test_eval_matmul_rejects_incompatible_shapes() {
             ),
         ]));
         assert!(matches!(
-            matmul(&a, &b).eval(&ctx),
+            matmul(&a, &b).value(&ctx),
             Err(CvxError::InvalidProblem(_))
         ));
     }
@@ -307,9 +353,47 @@ fn test_eval_matmul_rejects_incompatible_shapes() {
             ),
         ]));
         assert!(matches!(
-            matmul(&a, &b).eval(&ctx),
+            matmul(&a, &b).value(&ctx),
             Err(CvxError::InvalidProblem(_))
         ));
+    }
+}
+
+#[test]
+fn test_eval_matmul_rejects_mismatched_outer_dimensions() {
+    let ctx = TestCtx(HashMap::new());
+    // Supply a 1 x 1 value for a nonscalar variable. The inner dimensions still agree.
+    for expr in [
+        matmul(&variable((3, 1)), &ones((1, 2))),
+        matmul(&ones((2, 1)), &variable((1, 3))),
+    ] {
+        let result = expr.eval_with(|child| match child {
+            Expr::Variable(_) => Ok(Array::Scalar(1.0)),
+            _ => child.value(&ctx),
+        });
+        assert!(matches!(result, Err(CvxError::InvalidProblem(_))));
+    }
+}
+
+#[test]
+fn test_eval_rejects_mismatched_compound_operand_shape() {
+    let (vector, ctx) = make_var_vec(vec![1.0, 2.0, 3.0]);
+    let operand = reshape(&ones(3), 3);
+    for expr in direct_elementwise(&operand, &constant(2.0))
+        .into_iter()
+        .chain([
+            diag(&operand),
+            matmul(&operand, &vector),
+            matmul(&vector, &operand),
+            // Both evaluated operands are 1 x 1, so their inner dimensions agree.
+            matmul(&operand, &operand),
+        ])
+    {
+        let result = expr.eval_with(|child| match child {
+            Expr::Reshape(..) => Ok(Array::Scalar(1.0)),
+            _ => child.value(&ctx),
+        });
+        assert!(matches!(result, Err(CvxError::InvalidProblem(_))));
     }
 }
 
@@ -317,6 +401,7 @@ fn test_eval_matmul_rejects_incompatible_shapes() {
 fn test_eval_diag_preserves_input_shape() {
     for (shape, entries, expected) in [
         (Shape::scalar(), vec![2.0], DMatrix::from_element(1, 1, 2.0)),
+        (Shape::vector(0), vec![], DMatrix::zeros(0, 0)),
         (
             Shape::vector(2),
             vec![2.0, 3.0],
@@ -349,7 +434,7 @@ fn test_eval_diag_preserves_input_shape() {
         }
         for value in values {
             let ctx = TestCtx(HashMap::from([(x.variable_id().unwrap(), value)]));
-            let Array::Dense(actual) = diag(&x).eval(&ctx).unwrap() else {
+            let Array::Dense(actual) = diag(&x).value(&ctx).unwrap() else {
                 panic!("diag should return a dense array");
             };
             assert_eq!(actual.shape(), expected.shape());
@@ -359,7 +444,7 @@ fn test_eval_diag_preserves_input_shape() {
 }
 
 #[test]
-fn test_eval_trace_rectangular_matrices() {
+fn test_eval_trace_rectangular_matrices() -> Result<()> {
     let ctx = TestCtx(HashMap::new());
     for (rows, cols, expected) in [
         (1, 1, 2.0),
@@ -373,40 +458,44 @@ fn test_eval_trace_rectangular_matrices() {
             constant_sparse(crate::sparse::dense_to_csc(&matrix)),
             constant_dmatrix(matrix),
         ] {
-            let actual = trace(&expression).eval(&ctx).unwrap().as_scalar().unwrap();
+            let actual = trace(&expression).value(&ctx)?.as_scalar()?;
             assert!((actual - expected).abs() < 1e-12);
         }
     }
+    Ok(())
 }
 
 #[test]
-fn test_eval_add_scalars() {
+fn test_eval_add_scalars() -> Result<()> {
     let (x, ctx) = make_var_scalar(3.0);
     let expr = x.clone() + constant(2.0);
-    let v = expr.value(&ctx).as_scalar().unwrap();
+    let v = expr.value(&ctx)?.as_scalar()?;
     assert!((v - 5.0).abs() < 1e-10);
+    Ok(())
 }
 
 #[test]
-fn test_eval_neg() {
+fn test_eval_neg() -> Result<()> {
     let (x, ctx) = make_var_scalar(3.0);
     let expr = -&x;
-    let v = expr.value(&ctx).as_scalar().unwrap();
+    let v = expr.value(&ctx)?.as_scalar()?;
     assert!((v + 3.0).abs() < 1e-10);
+    Ok(())
 }
 
 #[test]
-fn test_eval_mul_scalar() {
+fn test_eval_mul_scalar() -> Result<()> {
     let (x, ctx) = make_var_scalar(4.0);
     let expr = &x * 2.5;
-    let v = expr.value(&ctx).as_scalar().unwrap();
+    let v = expr.value(&ctx)?.as_scalar()?;
     assert!((v - 10.0).abs() < 1e-10);
+    Ok(())
 }
 
 #[test]
 fn test_eval_promote_scalar_to_matrix() {
     let (x, ctx) = make_var_scalar(2.0);
-    let value = promote(&x, (2, 3)).value(&ctx);
+    let value = promote(&x, (2, 3)).value(&ctx).unwrap();
 
     if let Array::Dense(m) = value {
         assert_eq!(m.nrows(), 2);
@@ -418,15 +507,15 @@ fn test_eval_promote_scalar_to_matrix() {
 }
 
 #[test]
-fn test_eval_scalar_like_broadcast_add_sub_mul() {
+fn test_eval_scalar_like_broadcast_add_sub_mul() -> Result<()> {
     let matrix = constant_dmatrix(DMatrix::from_row_slice(2, 2, &[1.0, 2.0, 3.0, 4.0]));
     let row_scalar = constant_vec(vec![10.0]);
     let matrix_scalar = constant_dmatrix(DMatrix::from_row_slice(1, 1, &[2.0]));
     let (_, ctx) = make_var_scalar(0.0);
 
-    let add_value = (&row_scalar + &matrix).value(&ctx);
-    let sub_value = (&matrix - &row_scalar).value(&ctx);
-    let mul_value = (&matrix_scalar * &matrix).value(&ctx);
+    let add_value = (&row_scalar + &matrix).value(&ctx)?;
+    let sub_value = (&matrix - &row_scalar).value(&ctx)?;
+    let mul_value = (&matrix_scalar * &matrix).value(&ctx)?;
 
     if let (Array::Dense(add), Array::Dense(sub), Array::Dense(mul)) =
         (add_value, sub_value, mul_value)
@@ -440,10 +529,11 @@ fn test_eval_scalar_like_broadcast_add_sub_mul() {
     } else {
         panic!("expected dense broadcast values");
     }
+    Ok(())
 }
 
 #[test]
-fn test_eval_row_broadcast_add_sub_mul() {
+fn test_eval_row_broadcast_add_sub_mul() -> Result<()> {
     let matrix = constant_dmatrix(DMatrix::from_row_slice(
         2,
         3,
@@ -452,9 +542,9 @@ fn test_eval_row_broadcast_add_sub_mul() {
     let row = constant_dmatrix(DMatrix::from_row_slice(1, 3, &[10.0, 20.0, 30.0]));
     let (_, ctx) = make_var_scalar(0.0);
 
-    let add_value = (&row + &matrix).value(&ctx);
-    let sub_value = (&matrix - &row).value(&ctx);
-    let mul_value = (&row * &matrix).value(&ctx);
+    let add_value = (&row + &matrix).value(&ctx)?;
+    let sub_value = (&matrix - &row).value(&ctx)?;
+    let mul_value = (&row * &matrix).value(&ctx)?;
 
     if let (Array::Dense(add), Array::Dense(sub), Array::Dense(mul)) =
         (add_value, sub_value, mul_value)
@@ -470,10 +560,11 @@ fn test_eval_row_broadcast_add_sub_mul() {
     } else {
         panic!("expected dense row broadcast values");
     }
+    Ok(())
 }
 
 #[test]
-fn test_eval_column_broadcast_add_sub_mul() {
+fn test_eval_column_broadcast_add_sub_mul() -> Result<()> {
     let matrix = constant_dmatrix(DMatrix::from_row_slice(
         2,
         3,
@@ -482,9 +573,9 @@ fn test_eval_column_broadcast_add_sub_mul() {
     let col = constant_dmatrix(DMatrix::from_row_slice(2, 1, &[10.0, 20.0]));
     let (_, ctx) = make_var_scalar(0.0);
 
-    let add_value = (&matrix + &col).value(&ctx);
-    let sub_value = (&matrix - &col).value(&ctx);
-    let mul_value = (&col * &matrix).value(&ctx);
+    let add_value = (&matrix + &col).value(&ctx)?;
+    let sub_value = (&matrix - &col).value(&ctx)?;
+    let mul_value = (&col * &matrix).value(&ctx)?;
 
     if let (Array::Dense(add), Array::Dense(sub), Array::Dense(mul)) =
         (add_value, sub_value, mul_value)
@@ -500,6 +591,7 @@ fn test_eval_column_broadcast_add_sub_mul() {
     } else {
         panic!("expected dense column broadcast values");
     }
+    Ok(())
 }
 
 #[test]
@@ -512,15 +604,16 @@ fn test_eval_incompatible_broadcast_panics_at_construction() {
 }
 
 #[test]
-fn test_eval_norm2() {
+fn test_eval_norm2() -> Result<()> {
     let (x, ctx) = make_var_vec(vec![3.0, 4.0]);
     let expr = norm2(&x);
-    let v = expr.value(&ctx).as_scalar().unwrap();
+    let v = expr.value(&ctx)?.as_scalar()?;
     assert!((v - 5.0).abs() < 1e-10);
+    Ok(())
 }
 
 #[test]
-fn test_eval_singleton_norm2_preserves_extreme_magnitudes() {
+fn test_eval_singleton_norm2_preserves_extreme_magnitudes() -> Result<()> {
     for value in [-1e200, 1e-200] {
         let (x, ctx) = make_var_vec(vec![value, 0.0]);
         for input in [x, reshape(&constant_vec(vec![value, 0.0]), 2)] {
@@ -532,15 +625,16 @@ fn test_eval_singleton_norm2_preserves_extreme_magnitudes() {
                     AxisIndex::All,
                 ),
             ] {
-                let norm = norm2(&singleton).value(&ctx).as_scalar().unwrap();
+                let norm = norm2(&singleton).value(&ctx)?.as_scalar()?;
                 assert!((norm / value.abs() - 1.0).abs() < 1e-12);
             }
         }
     }
+    Ok(())
 }
 
 #[test]
-fn test_eval_singleton_norm_inf_preserves_nan() {
+fn test_eval_singleton_norm_inf_preserves_nan() -> Result<()> {
     let (x, ctx) = make_var_vec(vec![f64::NAN]);
     for input in [
         x,
@@ -548,31 +642,28 @@ fn test_eval_singleton_norm_inf_preserves_nan() {
         log(&reshape(&constant_vec(vec![-1.0]), 1)),
     ] {
         for singleton in [slice(&input, 0, 1), slice(&reshape(&input, (1, 1)), 0, 1)] {
-            assert!(
-                norm_inf(&singleton)
-                    .value(&ctx)
-                    .as_scalar()
-                    .unwrap()
-                    .is_nan()
-            );
+            assert!(norm_inf(&singleton).value(&ctx)?.as_scalar()?.is_nan());
         }
     }
+    Ok(())
 }
 
 #[test]
-fn test_eval_norm1() {
+fn test_eval_norm1() -> Result<()> {
     let (x, ctx) = make_var_vec(vec![-1.0, 2.0, -3.0]);
     let expr = norm1(&x);
-    let v = expr.value(&ctx).as_scalar().unwrap();
+    let v = expr.value(&ctx)?.as_scalar()?;
     assert!((v - 6.0).abs() < 1e-10);
+    Ok(())
 }
 
 #[test]
-fn test_eval_sum() {
+fn test_eval_sum() -> Result<()> {
     let (x, ctx) = make_var_vec(vec![1.0, 2.0, 3.0]);
     let expr = sum(&x);
-    let v = expr.value(&ctx).as_scalar().unwrap();
+    let v = expr.value(&ctx)?.as_scalar()?;
     assert!((v - 6.0).abs() < 1e-10);
+    Ok(())
 }
 
 #[test]
@@ -594,11 +685,21 @@ fn test_eval_cumsum_matrix_axes() {
             (cumsum_axis(&input, 1), vec![1.0, 2.0, 4.0, 6.0, 9.0, 12.0]),
         ] {
             assert_eq!(expression.shape(), input.shape());
-            let actual = affine::arr_to_dense(expression.eval(&ctx).unwrap());
+            let actual = affine::arr_to_dense(expression.value(&ctx).unwrap());
             assert_eq!(actual.shape(), (2, 3));
             let expected = DMatrix::from_vec(2, 3, entries);
             assert!((actual - expected).norm() < 1e-12);
         }
+    }
+}
+
+#[test]
+fn test_eval_rejects_invalid_sum_axis_before_indexing() {
+    let ctx = TestCtx(HashMap::new());
+    let sum = Expr::Sum(Arc::new(reshape(&ones(2), 2)), Some(1));
+    let indexed = Expr::Index(Arc::new(sum.clone()), crate::expr::IndexSpec::all());
+    for expr in [sum, indexed] {
+        assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
     }
 }
 
@@ -608,7 +709,7 @@ fn test_eval_cumsum_rejects_invalid_direct_axis() {
     for input in [x, constant_vec(vec![1.0, 2.0, 3.0])] {
         let expression = Expr::Cumsum(Arc::new(input), Some(2));
         assert!(matches!(
-            expression.eval(&ctx),
+            expression.value(&ctx),
             Err(CvxError::InvalidProblem(_))
         ));
     }
@@ -680,7 +781,7 @@ fn test_eval_singleton_selections_preserve_axes() {
                     }
                     for (expression, expected_shape) in expressions {
                         assert_eq!(expression.shape(), expected_shape);
-                        let value = expression.eval(&ctx).unwrap();
+                        let value = expression.value(&ctx).unwrap();
                         if expected_shape.is_scalar() {
                             assert!(matches!(value, Array::Scalar(_)));
                         } else {
@@ -698,7 +799,7 @@ fn test_eval_singleton_selections_preserve_axes() {
 }
 
 #[test]
-fn test_eval_empty_slices_and_affine_transforms() {
+fn test_eval_empty_slices_and_affine_transforms() -> Result<()> {
     for shape in [Shape::vector(3), Shape::matrix(3, 2)] {
         let x = variable(shape.clone());
         let values = DMatrix::from_element(shape.rows(), shape.cols(), 2.0);
@@ -744,14 +845,15 @@ fn test_eval_empty_slices_and_affine_transforms() {
                     flatten(&empty),
                     reshape(&empty, (0, 2)),
                 ] {
-                    let value = affine::arr_to_dense(expr.eval(&ctx).unwrap());
+                    let value = affine::arr_to_dense(expr.value(&ctx)?);
                     assert_eq!(value.shape(), (expr.shape().rows(), expr.shape().cols()));
                     assert_eq!(value.len(), 0);
-                    assert!(sum(&expr).value(&ctx).as_scalar().unwrap().abs() < 1e-12);
+                    assert!(sum(&expr).value(&ctx)?.as_scalar()?.abs() < 1e-12);
                 }
             }
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -771,7 +873,7 @@ fn test_eval_empty_matrix_axis_sums() {
             for (axis, length) in [(0, empty.shape().cols()), (1, empty.shape().rows())] {
                 let reduced = sum_axis(&empty, axis);
                 assert_eq!(reduced.shape(), Shape::vector(length));
-                let values = affine::arr_to_dense(reduced.eval(&ctx).unwrap());
+                let values = affine::arr_to_dense(reduced.value(&ctx).unwrap());
                 assert_eq!(values.shape(), (length, 1));
                 assert!(values.iter().all(|value| value.abs() < 1e-12));
             }
@@ -789,7 +891,7 @@ fn test_eval_matrix_first_axis_slice() {
         ],
     ));
     let (_, ctx) = make_var_scalar(0.0);
-    let value = slice(&x, 0, 2).value(&ctx);
+    let value = slice(&x, 0, 2).value(&ctx).unwrap();
 
     if let Array::Dense(m) = value {
         assert_eq!(m.nrows(), 2);
@@ -813,7 +915,7 @@ fn test_eval_matrix_first_axis_index() {
         ],
     ));
     let (_, ctx) = make_var_scalar(0.0);
-    let value = index(&x, 1).value(&ctx);
+    let value = index(&x, 1).value(&ctx).unwrap();
 
     if let Array::Dense(m) = value {
         assert_eq!(m.nrows(), 4);
@@ -837,7 +939,7 @@ fn test_eval_matrix_column_index() {
         ],
     ));
     let (_, ctx) = make_var_scalar(0.0);
-    let value = indexc(&x, 2).value(&ctx);
+    let value = indexc(&x, 2).value(&ctx).unwrap();
 
     if let Array::Dense(m) = value {
         assert_eq!(m.nrows(), 3);
@@ -851,7 +953,7 @@ fn test_eval_matrix_column_index() {
 }
 
 #[test]
-fn test_eval_matrix_scalar_select() {
+fn test_eval_matrix_scalar_select() -> Result<()> {
     let x = constant_dmatrix(DMatrix::from_row_slice(
         3,
         4,
@@ -860,10 +962,11 @@ fn test_eval_matrix_scalar_select() {
         ],
     ));
     let (_, ctx) = make_var_scalar(0.0);
-    let value = select(&x, AxisIndex::Index(1), AxisIndex::Index(2)).value(&ctx);
+    let value = select(&x, AxisIndex::Index(1), AxisIndex::Index(2)).value(&ctx)?;
 
     assert!(matches!(value, Array::Scalar(_)));
-    assert_eq!(value.as_scalar(), Some(7.0));
+    assert_eq!(value.as_scalar()?.to_bits(), 7.0_f64.to_bits());
+    Ok(())
 }
 
 #[test]
@@ -876,7 +979,9 @@ fn test_eval_matrix_rectangular_select() {
         ],
     ));
     let (_, ctx) = make_var_scalar(0.0);
-    let value = select(&x, AxisIndex::Slice(0, 2), AxisIndex::Slice(1, 3)).value(&ctx);
+    let value = select(&x, AxisIndex::Slice(0, 2), AxisIndex::Slice(1, 3))
+        .value(&ctx)
+        .unwrap();
 
     if let Array::Dense(m) = value {
         assert_eq!(m.nrows(), 2);
@@ -900,7 +1005,7 @@ fn test_eval_matrix_column_slice_alias() {
         ],
     ));
     let (_, ctx) = make_var_scalar(0.0);
-    let value = slicec(&x, 1, 3).value(&ctx);
+    let value = slicec(&x, 1, 3).value(&ctx).unwrap();
 
     if let Array::Dense(m) = value {
         assert_eq!(m.nrows(), 3);
@@ -917,41 +1022,57 @@ fn test_eval_matrix_column_slice_alias() {
 }
 
 #[test]
-fn test_eval_sum_squares() {
+fn test_eval_sum_squares() -> Result<()> {
     let (x, ctx) = make_var_vec(vec![1.0, 2.0, 3.0]);
     let expr = sum_squares(&x);
-    let v = expr.value(&ctx).as_scalar().unwrap();
+    let v = expr.value(&ctx)?.as_scalar()?;
     assert!((v - 14.0).abs() < 1e-10);
+    Ok(())
 }
 
 #[test]
-fn test_eval_abs() {
+fn test_eval_abs() -> Result<()> {
     let (x, ctx) = make_var_scalar(-5.0);
     let expr = abs(&x);
-    let v = expr.value(&ctx).as_scalar().unwrap();
+    let v = expr.value(&ctx)?.as_scalar()?;
     assert!((v - 5.0).abs() < 1e-10);
+    Ok(())
 }
 
 #[test]
-fn test_eval_exp_log() {
+fn test_eval_exp_log() -> Result<()> {
     let (x, ctx) = make_var_scalar(1.0);
     let e = exp(&x);
-    let ev = e.value(&ctx).as_scalar().unwrap();
+    let ev = e.value(&ctx)?.as_scalar()?;
     assert!((ev - std::f64::consts::E).abs() < 1e-10);
     let l = log(&x);
-    let lv = l.value(&ctx).as_scalar().unwrap();
+    let lv = l.value(&ctx)?.as_scalar()?;
     assert!(lv.abs() < 1e-10);
+    Ok(())
 }
 
 #[test]
-fn test_eval_with_solution() {
+fn test_eval_long_addition_chain() -> Result<()> {
+    let (x, ctx) = make_var_scalar(2.0);
+    let objective = (0..110).fold(constant(0.0), |total, _| total + &x);
+    assert!((objective.value(&ctx)?.as_scalar()? - 220.0).abs() < 1e-12);
+
+    let solution = Problem::minimize(objective).constraint(x.eq(1.0)).solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    assert!((solution.value.unwrap() - 110.0).abs() < 1e-6);
+    Ok(())
+}
+
+#[test]
+fn test_eval_with_solution() -> Result<()> {
     let x = variable(());
     let obj = &x * 2.0;
     let solution = Problem::minimize(x.clone())
         .subject_to([x.ge(3.0)])
-        .solve()
-        .unwrap();
+        .solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
     // x ~= 3.0, so 2*x ~= 6.0
-    let v = obj.value(&solution).as_scalar().unwrap();
+    let v = obj.value(&solution)?.as_scalar()?;
     assert!((v - 6.0).abs() < 1e-4);
+    Ok(())
 }

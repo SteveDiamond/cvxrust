@@ -152,103 +152,117 @@ pub enum Expr {
 impl Expr {
     /// Get the shape of the expression.
     pub fn shape(&self) -> Shape {
-        match self {
-            Expr::Variable(v) => v.shape.clone(),
-            Expr::Constant(c) => c.shape(),
+        self.try_shape().unwrap_or_else(|error| panic!("{error}"))
+    }
 
-            // Affine
-            Expr::Add(a, b) => a.shape().broadcast(&b.shape()).unwrap_or_else(|| {
-                panic!("cannot broadcast shapes {} and {}", a.shape(), b.shape())
-            }),
-            Expr::Neg(a) => a.shape(),
-            Expr::Mul(a, b) => a.shape().broadcast(&b.shape()).unwrap_or_else(|| {
-                panic!("cannot broadcast shapes {} and {}", a.shape(), b.shape())
-            }),
-            Expr::Promote(_, shape) => shape.clone(),
-            Expr::Sum(a, axis) => {
-                if axis.is_some() {
-                    // Sum along axis reduces that dimension
-                    let dims = a.shape();
-                    match (dims.ndim(), axis.unwrap()) {
-                        (0 | 1, 0) => Shape::scalar(),
-                        (2, 0) => Shape::vector(dims.cols()),
-                        (2, 1) => Shape::vector(dims.rows()),
-                        (_, axis) => panic!("axis {} out of bounds for shape {}", axis, dims),
+    // Only descend into operands needed for the output shape. Store unfinished
+    // operations on the heap so a long sum does not consume a frame per term.
+    pub(crate) fn try_shape(&self) -> crate::Result<Shape> {
+        type Combine = fn(&Shape, &Shape) -> crate::Result<Shape>;
+        enum Pending<'a> {
+            Right(&'a Expr, Combine),
+            Combine(Shape, Combine),
+            Sum(usize),
+            Index(&'a IndexSpec),
+            Transpose,
+            Diag,
+            Matrix,
+        }
+
+        let mut pending = Vec::new();
+        let mut expr = self;
+        'visit: loop {
+            let mut shape = match expr {
+                Expr::Variable(v) => v.shape.clone(),
+                Expr::Constant(c) => c.shape(),
+                Expr::Promote(_, shape) | Expr::Reshape(_, shape) => shape.clone(),
+                Expr::Sum(_, None)
+                | Expr::Trace(_)
+                | Expr::Norm1(_)
+                | Expr::Norm2(_)
+                | Expr::NormInf(_)
+                | Expr::QuadForm(_, _)
+                | Expr::SumSquares(_)
+                | Expr::QuadOverLin(_, _) => Shape::scalar(),
+                Expr::Neg(a)
+                | Expr::Abs(a)
+                | Expr::Pos(a)
+                | Expr::NegPart(a)
+                | Expr::Exp(a)
+                | Expr::Log(a)
+                | Expr::Entropy(a)
+                | Expr::Power(a, _)
+                | Expr::Cumsum(a, _) => {
+                    expr = a;
+                    continue;
+                }
+                Expr::Add(a, b) | Expr::Mul(a, b) => {
+                    pending.push(Pending::Right(b, Shape::try_broadcast));
+                    expr = a;
+                    continue;
+                }
+                Expr::MatMul(a, b) => {
+                    pending.push(Pending::Right(b, Shape::try_matmul));
+                    expr = a;
+                    continue;
+                }
+                Expr::Sum(a, Some(axis)) => {
+                    pending.push(Pending::Sum(*axis));
+                    expr = a;
+                    continue;
+                }
+                Expr::Index(a, spec) => {
+                    pending.push(Pending::Index(spec));
+                    expr = a;
+                    continue;
+                }
+                Expr::Transpose(a) => {
+                    pending.push(Pending::Transpose);
+                    expr = a;
+                    continue;
+                }
+                Expr::Diag(a) => {
+                    pending.push(Pending::Diag);
+                    expr = a;
+                    continue;
+                }
+                Expr::VStack(exprs)
+                | Expr::HStack(exprs)
+                | Expr::Maximum(exprs)
+                | Expr::Minimum(exprs) => {
+                    if let Some((first, rest)) = exprs.split_first() {
+                        let combine: Combine = match expr {
+                            Expr::VStack(_) => Shape::try_vstack,
+                            Expr::HStack(_) => Shape::try_hstack,
+                            _ => Shape::try_broadcast,
+                        };
+                        pending.extend(rest.iter().rev().map(|e| Pending::Right(e, combine)));
+                        if matches!(expr, Expr::VStack(_) | Expr::HStack(_)) {
+                            pending.push(Pending::Matrix);
+                        }
+                        expr = first;
+                        continue;
                     }
-                } else {
                     Shape::scalar()
                 }
+            };
+            while let Some(op) = pending.pop() {
+                shape = match op {
+                    Pending::Right(right, combine) => {
+                        pending.push(Pending::Combine(shape, combine));
+                        expr = right;
+                        continue 'visit;
+                    }
+                    Pending::Combine(left, combine) => combine(&left, &shape)?,
+                    Pending::Sum(axis) => shape.try_sum_axis(axis)?,
+                    Pending::Index(spec) => spec.try_output_shape(&shape)?,
+                    Pending::Transpose => shape.transpose(),
+                    Pending::Diag if shape.is_vector() => Shape::matrix(shape.rows(), shape.rows()),
+                    Pending::Diag => Shape::vector(shape.rows().min(shape.cols())),
+                    Pending::Matrix => Shape::matrix(shape.rows(), shape.cols()),
+                };
             }
-            Expr::Reshape(_, shape) => shape.clone(),
-            Expr::Index(a, spec) => spec.output_shape(&a.shape()),
-            Expr::VStack(exprs) => {
-                if exprs.is_empty() {
-                    return Shape::scalar();
-                }
-                let first = exprs[0].shape();
-                for e in &exprs[1..] {
-                    assert_eq!(
-                        e.shape().cols(),
-                        first.cols(),
-                        "vstack requires matching column counts"
-                    );
-                }
-                let total_rows: usize = exprs.iter().map(|e| e.shape().rows()).sum();
-                Shape::matrix(total_rows, first.cols())
-            }
-            Expr::HStack(exprs) => {
-                if exprs.is_empty() {
-                    return Shape::scalar();
-                }
-                let first = exprs[0].shape();
-                for e in &exprs[1..] {
-                    assert_eq!(
-                        e.shape().rows(),
-                        first.rows(),
-                        "hstack requires matching row counts"
-                    );
-                }
-                let total_cols: usize = exprs.iter().map(|e| e.shape().cols()).sum();
-                Shape::matrix(first.rows(), total_cols)
-            }
-            Expr::Transpose(a) => a.shape().transpose(),
-            Expr::Trace(_) => Shape::scalar(),
-            Expr::MatMul(a, b) => a.shape().matmul(&b.shape()).unwrap_or_else(|| {
-                panic!(
-                    "cannot matrix-multiply shapes {} and {}",
-                    a.shape(),
-                    b.shape()
-                )
-            }),
-
-            // Nonlinear - norms return scalars
-            Expr::Norm1(_) | Expr::Norm2(_) | Expr::NormInf(_) => Shape::scalar(),
-            Expr::Abs(a) | Expr::Pos(a) | Expr::NegPart(a) => a.shape(),
-            Expr::Maximum(exprs) | Expr::Minimum(exprs) => exprs
-                .iter()
-                .map(|expr| expr.shape())
-                .reduce(|a, b| {
-                    a.broadcast(&b)
-                        .unwrap_or_else(|| panic!("cannot broadcast shapes {} and {}", a, b))
-                })
-                .unwrap_or_else(Shape::scalar),
-            Expr::QuadForm(_, _) | Expr::SumSquares(_) | Expr::QuadOverLin(_, _) => Shape::scalar(),
-            // Exponential cone atoms (elementwise)
-            Expr::Exp(a) | Expr::Log(a) | Expr::Entropy(a) | Expr::Power(a, _) => a.shape(),
-            // Additional affine atoms
-            Expr::Cumsum(a, _) => a.shape(),
-            Expr::Diag(a) => {
-                let s = a.shape();
-                if s.is_vector() {
-                    // Vector to diagonal matrix: n -> (n, n)
-                    let n = s.size();
-                    Shape::matrix(n, n)
-                } else {
-                    // Matrix to diagonal vector: (m, n) -> min(m,n)
-                    let n = s.rows().min(s.cols());
-                    Shape::vector(n)
-                }
-            }
+            return Ok(shape);
         }
     }
 
@@ -281,7 +295,11 @@ impl Expr {
     /// Collect all variables in this expression.
     pub fn variables(&self) -> Vec<ExprId> {
         let mut vars = Vec::new();
-        self.visit_variables(&mut |variable| vars.push(variable.id));
+        self.visit(&mut |node| {
+            if let Some(id) = node.variable_id() {
+                vars.push(id);
+            }
+        });
         vars.sort_by_key(|id| id.0);
         vars.dedup();
         vars
@@ -316,6 +334,13 @@ mod tests {
         let id1 = ExprId::new();
         let id2 = ExprId::new();
         assert_ne!(id1, id2);
+    }
+
+    #[test]
+    fn test_shape_of_long_sum() {
+        let x = crate::expr::variable(());
+        let sum = (0..400).fold(x.clone(), |acc, _| acc + &x);
+        assert!(sum.shape().is_scalar());
     }
 
     #[test]

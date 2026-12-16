@@ -66,13 +66,20 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
             InvalidDomain => invalid = true,
         }
     }
+    fold_node(expr, values, invalid)
+}
+
+// Keep validation and arithmetic temporaries out of the recursive traversal.
+fn fold_node(expr: &Expr, mut values: Vec<Array>, invalid: bool) -> Option<ConstantEvaluation> {
+    use ConstantEvaluation::{InvalidDomain, Value};
 
     let corrected_matrix = if let Expr::QuadForm(x, p) = expr {
         let p = p.constant_value()?;
         let analysis = semidefinite::analyze(p)?;
+        let shape = x.try_shape().ok()?;
         if analysis.kind == Definiteness::Indefinite
-            || x.shape().cols() != 1
-            || x.shape().size() != analysis.matrix.nrows()
+            || shape.cols() != 1
+            || shape.rows() != analysis.matrix.nrows()
         {
             return None;
         }
@@ -91,7 +98,7 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
     let in_domain = match expr {
         Expr::Log(_) => all_entries(&values[0], |x| x > 0.0),
         Expr::Entropy(_) => all_entries(&values[0], |x| x >= 0.0),
-        Expr::QuadOverLin(_, _) => values[1].as_scalar()? > 0.0,
+        Expr::QuadOverLin(_, _) => values[1].scalar_entry()? > 0.0,
         Expr::Power(_, p) => {
             let kind = PowerKind::classify(*p)?;
             all_entries(&values[0], |x| kind.contains(x))

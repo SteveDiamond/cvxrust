@@ -34,8 +34,8 @@ fn assert_division_values(
         expected.iter().sum::<f64>(),
         epsilon = TOL
     );
-    let evaluated = quotient.eval(&solution).unwrap();
-    let solved = output.eval(&solution).unwrap();
+    let evaluated = quotient.value(&solution).unwrap();
+    let solved = output.value(&solution).unwrap();
     let rows = quotient.shape().rows();
     for (index, &value) in expected.iter().enumerate() {
         assert_abs_diff_eq!(solved[(index % rows, index / rows)], value, epsilon = TOL);
@@ -119,7 +119,7 @@ fn division_broadcasts_scalars_rows_and_columns() {
 }
 
 #[test]
-fn division_nonlinear_constants_preserve_constraint_values() {
+fn division_nonlinear_constants_preserve_constraint_values() -> Result<()> {
     for (expression, expected, maximize_positive) in [
         (abs(&constant_vec(vec![-2.0, 6.0])), 3.0, false),
         (
@@ -150,17 +150,18 @@ fn division_nonlinear_constants_preserve_constraint_values() {
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert_abs_diff_eq!(solution.value.unwrap(), expected * sign, epsilon = TOL);
             assert_abs_diff_eq!(
-                z.eval(&solution).unwrap().as_scalar().unwrap(),
+                z.value(&solution)?.as_scalar()?,
                 expected * sign,
                 epsilon = TOL
             );
             assert_abs_diff_eq!(
-                bound.eval(&solution).unwrap().as_scalar().unwrap(),
+                bound.value(&solution)?.as_scalar()?,
                 expected * sign,
                 epsilon = TOL
             );
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -178,7 +179,7 @@ fn division_weights_select_the_lower_cost_simplex_vertex() {
         let solution = problem.solve().expect("division problem should solve");
         assert_eq!(solution.status, SolveStatus::Optimal);
         assert_abs_diff_eq!(solution.value.unwrap(), 0.25 * sign, epsilon = TOL);
-        let value = x.eval(&solution).unwrap();
+        let value = x.value(&solution).unwrap();
         assert_abs_diff_eq!(value[(0, 0)], 0.0, epsilon = TOL);
         assert_abs_diff_eq!(value[(1, 0)], 1.0, epsilon = TOL);
     }

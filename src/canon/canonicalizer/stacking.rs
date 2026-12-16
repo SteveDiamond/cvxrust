@@ -16,12 +16,18 @@ use crate::expr::{Expr, Shape};
 use crate::sparse::csc_vstack;
 
 impl CanonContext<'_> {
+    fn first_stack_operand(&mut self, expr: &Expr) -> LinExpr {
+        let mut result = self.canonicalize_expr(expr, false).as_linear().clone();
+        // Even a single scalar or vector forms a matrix when stacked.
+        result.shape = Shape::matrix(result.shape.rows(), result.shape.cols());
+        result
+    }
+
     pub(super) fn canonicalize_vstack(&mut self, exprs: &[Arc<Expr>]) -> CanonExpr {
         if exprs.is_empty() {
             return CanonExpr::Linear(LinExpr::zeros(Shape::scalar()));
         }
-        // Canonicalize all and stack
-        let mut result = self.canonicalize_expr(&exprs[0], false).as_linear().clone();
+        let mut result = self.first_stack_operand(&exprs[0]);
         for e in &exprs[1..] {
             let ce = self.canonicalize_expr(e, false).as_linear().clone();
             result = self.vstack_lin(&result, &ce);
@@ -74,7 +80,7 @@ impl CanonContext<'_> {
         if exprs.is_empty() {
             return CanonExpr::Linear(LinExpr::zeros(Shape::scalar()));
         }
-        let mut result = self.canonicalize_expr(&exprs[0], false).as_linear().clone();
+        let mut result = self.first_stack_operand(&exprs[0]);
         for e in &exprs[1..] {
             let ce = self.canonicalize_expr(e, false).as_linear().clone();
             result = self.hstack_lin(&result, &ce);

@@ -23,7 +23,7 @@ fn assert_optimal(problem: Problem, expected: f64) -> Solution {
         problem
             .objective
             .expr()
-            .eval(&solution)
+            .value(&solution)
             .unwrap()
             .as_scalar()
             .unwrap(),
@@ -45,8 +45,8 @@ fn assert_fixed_sum(weighted: Expr, x: &Expr, target: Expr, expected: &[f64], ma
         builder.constraint(x.eq(target)).build(),
         expected.iter().sum(),
     );
-    let evaluated = weighted.eval(&solution).unwrap();
-    let solved = output.eval(&solution).unwrap();
+    let evaluated = weighted.value(&solution).unwrap();
+    let solved = output.value(&solution).unwrap();
     let rows = weighted.shape().rows();
     for (index, &value) in expected.iter().enumerate() {
         assert_abs_diff_eq!(solved[(index % rows, index / rows)], value, epsilon = TOL);
@@ -268,7 +268,7 @@ fn weighted_scalar_nonlinear_expressions_broadcast() {
 }
 
 #[test]
-fn weighted_nonlinear_constants_preserve_constraint_values() {
+fn weighted_nonlinear_constants_preserve_constraint_values() -> Result<()> {
     for (expression, expected, maximize_positive) in [
         (abs(&constant_vec(vec![-1.0, 2.0])), 8.0, false),
         (abs(&constant_matrix(vec![-1.0, 2.0], 1, 2)), 15.0, false),
@@ -292,18 +292,19 @@ fn weighted_nonlinear_constants_preserve_constraint_values() {
                 };
                 let solution = assert_optimal(builder.build(), expected * sign);
                 assert_abs_diff_eq!(
-                    z.eval(&solution).unwrap().as_scalar().unwrap(),
+                    z.value(&solution)?.as_scalar()?,
                     expected * sign,
                     epsilon = TOL
                 );
                 assert_abs_diff_eq!(
-                    bound.eval(&solution).unwrap().as_scalar().unwrap(),
+                    bound.value(&solution)?.as_scalar()?,
                     expected * sign,
                     epsilon = TOL
                 );
             }
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -349,7 +350,7 @@ fn weighted_l1_selects_the_lower_cost_simplex_vertex() {
             builder.subject_to([x.ge(0.0), sum(&x).eq(1.0)]).build(),
             if maximize { -2.0 } else { 2.0 },
         );
-        let value = x.eval(&solution).unwrap();
+        let value = x.value(&solution).unwrap();
         assert_abs_diff_eq!(value[(0, 0)], 1.0, epsilon = TOL);
         assert_abs_diff_eq!(value[(1, 0)], 0.0, epsilon = TOL);
     }

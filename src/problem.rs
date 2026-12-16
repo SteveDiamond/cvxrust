@@ -57,6 +57,47 @@ pub struct Problem {
     pub constraints: Vec<Constraint>,
 }
 
+type VariableShapes = std::collections::HashMap<ExprId, Shape>;
+
+fn sorted_variables(shapes: VariableShapes) -> Vec<(ExprId, Shape)> {
+    let mut variables: Vec<_> = shapes.into_iter().collect();
+    variables.sort_by_key(|(id, _)| id.raw());
+    variables
+}
+
+fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<()> {
+    let mut validation = Ok(());
+    expr.visit(&mut |node| {
+        if validation.is_err() {
+            return;
+        }
+        validation = match node {
+            Expr::Variable(v) => validate_shape(&v.shape, shapes.insert(v.id, v.shape.clone())),
+            Expr::Promote(_, shape) | Expr::Reshape(_, shape) => shape.validate_rank(),
+            Expr::Index(source, spec) => source
+                .try_shape()
+                .and_then(|shape| spec.validate_for(&shape)),
+            Expr::Sum(_, Some(_)) | Expr::VStack(_) | Expr::HStack(_) => {
+                node.try_shape().map(|_| ())
+            }
+            _ => Ok(()),
+        };
+    });
+    validation
+}
+
+fn validate_shape(shape: &Shape, previous: Option<Shape>) -> Result<()> {
+    shape.validate_rank()?;
+    if let Some(previous) = previous {
+        if (previous.rows(), previous.cols()) != (shape.rows(), shape.cols()) {
+            return Err(CvxError::InvalidProblem(format!(
+                "Conflicting shapes {previous} and {shape} for the same variable"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Problem {
     /// Create a minimization problem.
     pub fn minimize(expr: Expr) -> ProblemBuilder {
@@ -100,31 +141,21 @@ impl Problem {
         vars
     }
 
-    /// Get all variables with their shapes.
-    pub fn variable_shapes(&self) -> Vec<(ExprId, Shape)> {
-        let mut var_shapes: std::collections::HashMap<ExprId, Shape> =
-            std::collections::HashMap::new();
-
-        // Collect from objective
-        Self::collect_variable_shapes(self.objective.expr(), &mut var_shapes);
-
-        // Collect from constraints
-        for c in &self.constraints {
-            for expr in c.expressions() {
-                Self::collect_variable_shapes(expr, &mut var_shapes);
-            }
-        }
-
-        let mut result: Vec<_> = var_shapes.into_iter().collect();
-        result.sort_by_key(|(id, _)| id.raw());
-        result
+    fn constraint_expressions(&self) -> impl Iterator<Item = &Expr> {
+        self.constraints.iter().flat_map(Constraint::expressions)
     }
 
-    /// Collect variable shapes in expression order, retaining the last occurrence.
-    fn collect_variable_shapes(expr: &Expr, shapes: &mut std::collections::HashMap<ExprId, Shape>) {
-        expr.visit_variables(&mut |variable| {
-            shapes.insert(variable.id, variable.shape.clone());
-        });
+    /// Get all variables with their shapes, retaining the last occurrence of each ID.
+    pub fn variable_shapes(&self) -> Vec<(ExprId, Shape)> {
+        let mut shapes = VariableShapes::new();
+        for expr in std::iter::once(self.objective.expr()).chain(self.constraint_expressions()) {
+            expr.visit(&mut |node| {
+                if let Expr::Variable(v) = node {
+                    shapes.insert(v.id, v.shape.clone());
+                }
+            });
+        }
+        sorted_variables(shapes)
     }
 
     /// Solve the problem with default settings.
@@ -140,6 +171,7 @@ impl Problem {
     ///     SolveStatus::Optimal => println!("Objective: {}", solution.value.unwrap()),
     ///     status => println!("Optimization outcome: {status:?}"),
     /// }
+    /// # assert_eq!(solution.status, SolveStatus::Optimal);
     /// # Ok(())
     /// # }
     /// ```
@@ -151,8 +183,10 @@ impl Problem {
     ///
     /// Returns optimal, infeasible, unbounded, and limit outcomes as `Ok`, including
     /// reduced-accuracy outcomes. Inspect [`Solution::status`] for the termination
-    /// reason. The objective must contain exactly one entry. Validation, solver,
-    /// and objective-evaluation errors return `Err`.
+    /// reason. Expressions must be scalars, vectors, or matrices. Occurrences of
+    /// the same variable ID must have matching row and column counts. The
+    /// objective must contain exactly one entry. Validation, solver, and
+    /// objective evaluation errors return `Err`.
     ///
     /// With a returned iterate, [`Solution::value`] contains the original objective
     /// evaluated there, including any `NaN` or infinity produced by evaluation.
@@ -163,18 +197,19 @@ impl Problem {
     /// opposite signs require the variable to be zero. Unused clones have no effect.
     /// Bound tracking is independent for each solve.
     pub fn solve_with(&self, settings: Settings) -> Result<Solution> {
-        if self
-            .objective
-            .expr()
-            .shape()
-            .dims()
-            .iter()
-            .any(|&dim| dim != 1)
-        {
+        let objective = self.objective.expr();
+        if !objective.try_shape()?.is_scalar_like() {
             return Err(CvxError::InvalidProblem(
                 "Objective must contain exactly one entry".into(),
             ));
         }
+
+        let mut shapes = VariableShapes::new();
+        check_and_collect_shapes(objective, &mut shapes)?;
+        for expr in self.constraint_expressions() {
+            check_and_collect_shapes(expr, &mut shapes)?;
+        }
+        let mut all_vars = sorted_variables(shapes);
 
         // Check DCP compliance
         if !self.is_dcp() {
@@ -191,9 +226,6 @@ impl Problem {
         let mut domains = VariableDomains::default();
         let obj_canon = canonicalize(&obj_expr, true, &mut domains);
         let obj_quad = obj_canon.expr.into_quadratic();
-
-        // Collect all variables (original + auxiliary) with their shapes
-        let mut all_vars: Vec<(ExprId, Shape)> = self.variable_shapes().into_iter().collect();
 
         // Add auxiliary variables from objective canonicalization
         all_vars.extend(obj_canon.aux_vars);
@@ -287,8 +319,8 @@ fn finish_solution(mut solution: Solution, objective: &Objective) -> Result<Solu
         | SolveStatus::MaxTime => {
             let value = objective
                 .expr()
-                .eval(&solution)?
-                .as_scalar()
+                .value(&solution)?
+                .scalar_entry()
                 .ok_or_else(|| {
                     CvxError::InvalidProblem(
                         "Objective evaluation must contain exactly one entry".into(),
@@ -366,7 +398,7 @@ mod tests {
     use super::*;
     use crate::atoms::{log, norm2, sum};
     use crate::constraints::ConstraintExt;
-    use crate::expr::{Array, VariableData, constant, variable};
+    use crate::expr::{Array, VariableData, constant, constant_vec, variable};
     use crate::solver::SolveStatus;
 
     fn solution_fixture(status: SolveStatus, value: Option<f64>) -> Solution {
@@ -410,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn test_finish_solution_evaluates_original_objective() {
+    fn test_finish_solution_evaluates_original_objective() -> Result<()> {
         let x = variable(());
         let id = x.variable_id().unwrap();
         for status in [
@@ -433,20 +465,21 @@ mod tests {
                 solution.primal = Some([(id, Array::Scalar(3.0))].into());
                 solution.dual = Some(vec![0.5, 1.5]);
                 solution.constraint_rows = Some(vec![0..1, 1..2]);
-                let result = finish_solution(solution, &objective).unwrap();
+                let result = finish_solution(solution, &objective)?;
                 assert_eq!(result.status, status);
                 assert!((result.value.unwrap() - expected).abs() < 1e-12);
-                assert!((result.try_value(&x).unwrap() - 3.0).abs() < 1e-12);
+                assert!((x.value(&result)?.as_scalar()? - 3.0).abs() < 1e-12);
                 assert!((result.constraint_dual(0).unwrap() - 0.5).abs() < 1e-12);
                 assert!((result.constraint_dual(1).unwrap() - 1.5).abs() < 1e-12);
                 assert_eq!(result.iterations, 7);
                 assert!((result.solve_time - 0.25).abs() < 1e-12);
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn test_finish_solution_preserves_nonfinite_evaluation() {
+    fn test_finish_solution_preserves_nonfinite_evaluation() -> Result<()> {
         let x = variable(());
         let id = x.variable_id().unwrap();
         for status in [
@@ -462,9 +495,9 @@ mod tests {
                 ] {
                     let mut solution = solution_fixture(status, Some(99.0));
                     solution.primal = Some([(id, Array::Scalar(primal))].into());
-                    let result = finish_solution(solution, &objective).unwrap();
+                    let result = finish_solution(solution, &objective)?;
                     assert_eq!(result.status, status);
-                    assert!((result.try_value(&x).unwrap() - primal).abs() < 1e-12);
+                    assert!((x.value(&result)?.as_scalar()? - primal).abs() < 1e-12);
                     if primal == 0.0 {
                         assert_eq!(result.value, Some(at_zero));
                     } else {
@@ -473,6 +506,7 @@ mod tests {
                 }
             }
         }
+        Ok(())
     }
 
     #[test]
@@ -487,7 +521,7 @@ mod tests {
             SolveStatus::MaxTime,
         ] {
             let solution = solution_fixture(status, Some(99.0));
-            let expected = objective.expr().eval(&solution).unwrap_err();
+            let expected = objective.expr().value(&solution).unwrap_err();
             let actual = finish_solution(solution, &objective).unwrap_err();
             match (actual, expected) {
                 (CvxError::InvalidProblem(actual), CvxError::InvalidProblem(expected)) => {
@@ -503,6 +537,25 @@ mod tests {
                 Err(CvxError::InvalidProblem(_))
             ));
         }
+    }
+
+    #[test]
+    fn test_finish_solution_rejects_non_scalar_objective_value() -> Result<()> {
+        let objective = Objective::Minimize(constant_vec(vec![1.0, 2.0]));
+        for status in [
+            SolveStatus::Optimal,
+            SolveStatus::OptimalInaccurate,
+            SolveStatus::MaxIterations,
+            SolveStatus::MaxTime,
+        ] {
+            let solution = solution_fixture(status, Some(99.0));
+            assert_eq!(objective.expr().value(&solution)?.size(), 2);
+            assert!(matches!(
+                finish_solution(solution, &objective),
+                Err(CvxError::InvalidProblem(_))
+            ));
+        }
+        Ok(())
     }
 
     #[test]

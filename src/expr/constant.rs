@@ -56,30 +56,21 @@ pub fn constant_sparse(matrix: CscMatrix<f64>) -> Expr {
 
 /// Create a zero constant with the given shape.
 pub fn zeros(shape: impl Into<Shape>) -> Expr {
-    let shape = shape.into();
-    let value = if shape.is_scalar() {
-        Array::Scalar(0.0)
-    } else {
-        Array::Dense(DMatrix::zeros(shape.rows(), shape.cols()))
-    };
-    Expr::Constant(ConstantData {
-        id: ExprId::new(),
-        value,
-    })
+    filled_constant(shape.into(), 0.0)
 }
 
 /// Create a ones constant with the given shape.
 pub fn ones(shape: impl Into<Shape>) -> Expr {
-    let shape = shape.into();
-    let value = if shape.is_scalar() {
-        Array::Scalar(1.0)
-    } else {
-        Array::Dense(DMatrix::from_element(shape.rows(), shape.cols(), 1.0))
-    };
-    Expr::Constant(ConstantData {
-        id: ExprId::new(),
-        value,
-    })
+    filled_constant(shape.into(), 1.0)
+}
+
+fn filled_constant(shape: Shape, value: f64) -> Expr {
+    match shape.ndim() {
+        0 => constant(value),
+        1 | 2 => constant_dmatrix(DMatrix::from_element(shape.rows(), shape.cols(), value)),
+        // Preserve the full shape so value() and solve() can report the invalid rank.
+        _ => Expr::Promote(const_arc(value), shape),
+    }
 }
 
 /// Create an identity matrix constant.
@@ -149,7 +140,7 @@ mod tests {
     fn test_constant_scalar() {
         let c = constant(5.0);
         if let Expr::Constant(data) = &c {
-            assert_eq!(data.value.as_scalar(), Some(5.0));
+            assert_eq!(data.value.as_scalar().unwrap().to_bits(), 5.0_f64.to_bits());
         } else {
             panic!("Expected Constant");
         }

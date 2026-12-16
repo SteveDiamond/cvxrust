@@ -55,8 +55,23 @@ impl Array {
         }
     }
 
-    /// Try to get as a scalar value.
-    pub fn as_scalar(&self) -> Option<f64> {
+    /// Extract the only entry of a scalar, length-one vector, or 1 x 1 matrix.
+    ///
+    /// An implicit entry in a sparse 1 x 1 matrix has value zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::CvxError::ShapeMismatch`] for empty arrays and arrays
+    /// with more than one entry.
+    pub fn as_scalar(&self) -> crate::Result<f64> {
+        self.scalar_entry()
+            .ok_or_else(|| crate::CvxError::ShapeMismatch {
+                expected: "exactly one entry".into(),
+                got: self.shape().to_string(),
+            })
+    }
+
+    pub(crate) fn scalar_entry(&self) -> Option<f64> {
         match self {
             Array::Scalar(v) => Some(*v),
             Array::Dense(m) if m.nrows() == 1 && m.ncols() == 1 => Some(m[(0, 0)]),
@@ -155,7 +170,7 @@ mod tests {
     #[test]
     fn test_array_scalar() {
         let arr = Array::Scalar(5.0);
-        assert_eq!(arr.as_scalar(), Some(5.0));
+        assert_eq!(arr.as_scalar().unwrap().to_bits(), 5.0_f64.to_bits());
         assert!(arr.is_nonneg());
         assert!(!arr.is_nonpos());
     }
@@ -178,17 +193,21 @@ mod tests {
             0.0,
             epsilon = 1e-12
         );
+    }
+
+    #[test]
+    fn test_scalar_extraction_rejects_empty_and_multi_entry_arrays() {
         for (rows, cols) in [(0, 0), (0, 1), (1, 0), (1, 2), (2, 1), (2, 2)] {
-            assert!(
-                Array::Dense(DMatrix::zeros(rows, cols))
-                    .as_scalar()
-                    .is_none()
-            );
-            assert!(
-                Array::Sparse(CscMatrix::zeros(rows, cols))
-                    .as_scalar()
-                    .is_none()
-            );
+            for array in [
+                Array::Dense(DMatrix::zeros(rows, cols)),
+                Array::Sparse(CscMatrix::zeros(rows, cols)),
+            ] {
+                assert!(matches!(
+                    array.as_scalar(),
+                    Err(crate::CvxError::ShapeMismatch { got, .. })
+                        if got == array.shape().to_string()
+                ));
+            }
         }
     }
 

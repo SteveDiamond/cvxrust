@@ -73,7 +73,7 @@ fn small_block_map(scale: f64) -> DMatrix<f64> {
 }
 
 #[test]
-fn disconnected_and_interleaved_blocks_preserve_quadratics() {
+fn disconnected_and_interleaved_blocks_preserve_quadratics() -> Result<()> {
     let small = DMatrix::from_row_slice(2, 2, &[2.0, 1.0, 1.0, 2.0]);
     let matrix = two_blocks(&(&small * 1e-16));
     let map = small_block_map(1e-16);
@@ -94,10 +94,11 @@ fn disconnected_and_interleaved_blocks_preserve_quadratics() {
                     .solve()
                     .unwrap();
                 assert_eq!(solution.status, SolveStatus::Optimal);
-                assert_abs_diff_eq!(solution.value(&y), 1.0, epsilon = 1e-6);
+                assert_abs_diff_eq!(y.value(&solution)?.as_scalar()?, 1.0, epsilon = 1e-6);
             }
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -118,7 +119,7 @@ fn scalar_blocks_survive_global_normalization_underflow() {
 }
 
 #[test]
-fn connected_small_positive_directions_survive_permutations() {
+fn connected_small_positive_directions_survive_permutations() -> Result<()> {
     for (large, small) in [(1.0, 1e-16_f64), (1.0, 1e-18), (3.0, 1e-18), (1e308, 1e-18)] {
         let matrix = DMatrix::from_row_slice(
             3,
@@ -159,11 +160,12 @@ fn connected_small_positive_directions_survive_permutations() {
                         .solve()
                         .unwrap();
                     assert_eq!(solution.status, SolveStatus::Optimal);
-                    assert_abs_diff_eq!(solution.value(&y), 1.0, epsilon = 1e-6);
+                    assert_abs_diff_eq!(y.value(&solution)?.as_scalar()?, 1.0, epsilon = 1e-6);
                 }
             }
         }
     }
+    Ok(())
 }
 
 #[test]

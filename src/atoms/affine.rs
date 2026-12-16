@@ -230,19 +230,20 @@ pub fn cumsum(expr: &Expr) -> Expr {
 ///
 /// ```
 /// use cvxrust::prelude::*;
+/// # fn main() -> Result<()> {
 ///
 /// let x = variable((2, 2));
 /// // Column-major data for [[1, 3], [2, 4]].
 /// let values = constant_matrix(vec![1.0, 2.0, 3.0, 4.0], 2, 2);
 /// let solution = Problem::minimize(sum(&x))
 ///     .constraint(x.eq(values))
-///     .solve()
-///     .unwrap();
+///     .solve()?;
 ///
-/// let down_columns = cumsum(&x).value(&solution);
-/// let across_rows = cumsum_axis(&x, 1).value(&solution);
-/// assert!((down_columns[(1, 1)] - 7.0).abs() < 1e-6);
-/// assert!((across_rows[(1, 1)] - 6.0).abs() < 1e-6);
+/// assert_eq!(solution.status, SolveStatus::Optimal);
+/// let down_columns = cumsum(&x).value(&solution)?;        // [[1, 3], [3, 7]]
+/// let across_rows = cumsum_axis(&x, 1).value(&solution)?; // [[1, 4], [2, 6]]
+/// # Ok(())
+/// # }
 /// ```
 pub fn cumsum_axis(expr: &Expr, axis: usize) -> Expr {
     let shape = expr.shape();

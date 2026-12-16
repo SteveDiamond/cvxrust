@@ -6,7 +6,186 @@ SPDX-License-Identifier: Apache-2.0
 //! Sparse constants, matrix operations, and indexing.
 
 use super::TOL;
+use cvxrust::expr::IndexSpec;
 use cvxrust::prelude::*;
+use std::sync::Arc;
+
+#[test]
+fn reductions_reject_incompatible_products() {
+    for x in [variable(3), ones(3)] {
+        let product = matmul(&eye(2), &x);
+        for problem in [
+            Problem::minimize(sum(&product)),
+            Problem::minimize(norm2(&product)),
+            Problem::minimize(constant(0.0)).constraint(sum(&product).eq(1.0)),
+        ] {
+            assert!(matches!(problem.solve(), Err(CvxError::NotDcp(_))));
+        }
+    }
+}
+
+#[test]
+fn single_operand_stacks_preserve_the_column_axis() -> Result<()> {
+    for (x, values, expected) in [
+        (variable(()), constant(3.0), 3.0),
+        (variable(2), constant_vec(vec![3.0, 4.0]), 7.0),
+    ] {
+        for column in [hstack(vec![x.clone()]), vstack(vec![x.clone()])] {
+            assert_eq!(column.shape(), Shape::matrix(x.shape().rows(), 1));
+            let objective = sum(&sum_axis(&column, 1));
+            let solution = Problem::minimize(objective.clone())
+                .constraint(x.eq(values.clone()))
+                .solve()?;
+            assert_eq!(solution.status, SolveStatus::Optimal);
+            assert!((solution.value.unwrap() - expected).abs() < TOL);
+            assert!((objective.value(&solution)?.as_scalar()? - expected).abs() < TOL);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn scalar_addition_preserves_singleton_matrix_axes() -> Result<()> {
+    let x = variable(1);
+    for column in [hstack(vec![x.clone()]), vstack(vec![x.clone()])] {
+        for matrix in [constant(1.0) - &column, -&column + constant(1.0)] {
+            assert_eq!(matrix.shape(), Shape::matrix(1, 1));
+            for (objective, expected) in [
+                (sum_axis(&transpose(&matrix), 1), 0.75),
+                (sum(&cvxrust::atoms::slice(&matrix, 1, 1)), 0.0),
+            ] {
+                let solution = Problem::minimize(objective.clone())
+                    .constraint(x.eq(0.25))
+                    .solve()?;
+                assert_eq!(solution.status, SolveStatus::Optimal);
+                assert!((solution.value.unwrap() - expected).abs() < TOL);
+                assert!((objective.value(&solution)?.as_scalar()? - expected).abs() < TOL);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn incompatible_stack_operands_return_errors() -> Result<()> {
+    let context = Problem::minimize(constant(0.0)).solve()?;
+    assert_eq!(context.status, SolveStatus::Optimal);
+    for expr in [
+        Expr::HStack(vec![Arc::new(ones(2)), Arc::new(ones(3))]),
+        Expr::VStack(vec![Arc::new(ones((1, 2))), Arc::new(ones((1, 3)))]),
+    ] {
+        assert!(matches!(
+            expr.value(&context),
+            Err(CvxError::InvalidProblem(_))
+        ));
+        assert!(matches!(
+            Problem::minimize(sum(&expr)).solve(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_index_specs_fail_before_canonicalization() -> Result<()> {
+    let context = Problem::minimize(constant(0.0)).solve()?;
+    assert_eq!(context.status, SolveStatus::Optimal);
+    let matrix = Arc::new(ones((2, 3)));
+    for spec in [
+        IndexSpec::element(vec![0]),
+        IndexSpec::range(0, 1),
+        IndexSpec::element(vec![0, 3]),
+        IndexSpec {
+            ranges: vec![Some((1, 0, 1)), None],
+            drop_axes: vec![false, false],
+        },
+        IndexSpec {
+            ranges: vec![None, Some((0, 1, 0))],
+            drop_axes: vec![false, false],
+        },
+        IndexSpec {
+            ranges: vec![Some((0, 0, 1)), None],
+            drop_axes: vec![true, false],
+        },
+        IndexSpec {
+            ranges: vec![None, Some((0, 2, 1))],
+            drop_axes: vec![false, true],
+        },
+    ] {
+        let row = Expr::Index(matrix.clone(), spec.clone());
+        assert!(matches!(
+            row.value(&context),
+            Err(CvxError::InvalidProblem(_))
+        ));
+        let nested = Expr::Index(Arc::new(row.clone()), IndexSpec::all());
+        let indexed_var = Expr::Index(Arc::new(variable((2, 3))), spec);
+        for problem in [
+            Problem::minimize(sum(&diag(&row))),
+            Problem::minimize(sum(&nested)),
+            Problem::minimize(constant(0.0)).constraint(sum(&indexed_var).eq(0.0)),
+        ] {
+            assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn index_validation_rejects_malformed_sources() {
+    let x = variable(3);
+    let bad_range = IndexSpec {
+        ranges: vec![Some((0, 3, 0))],
+        drop_axes: vec![false],
+    };
+    for source in [
+        matmul(&eye(2), &x),
+        Expr::Sum(Arc::new(x.clone()), Some(1)),
+        Expr::Index(Arc::new(x), bad_range),
+    ] {
+        let quadratic = Problem::minimize(quad_form(&source, &eye(2))).build();
+        assert!(!quadratic.is_dcp());
+        let indexed = Expr::Index(Arc::new(source), IndexSpec::all());
+        for objective in [sum(&indexed), indexed] {
+            assert!(matches!(
+                Problem::minimize(objective).solve(),
+                Err(CvxError::InvalidProblem(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn index_specs_preserve_all_entries_and_column_selections() -> Result<()> {
+    let x = variable(3);
+    let column = constant_vec(vec![1.0, 2.0, 3.0]);
+    let solution = Problem::minimize(constant(0.0))
+        .constraint(x.eq(column.clone()))
+        .solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    for (source, spec, expected) in [
+        (ones((2, 3)), IndexSpec::all(), 6.0),
+        (x.clone(), IndexSpec::element(vec![1]), 2.0),
+        (column.clone(), IndexSpec::element(vec![1]), 2.0),
+        (column.clone(), IndexSpec::range(1, 3), 5.0),
+        (
+            x.clone(),
+            IndexSpec {
+                ranges: vec![Some((0, 3, 2))],
+                drop_axes: vec![false],
+            },
+            4.0,
+        ),
+    ] {
+        let objective = sum(&Expr::Index(Arc::new(source), spec));
+        assert!((objective.value(&solution)?.as_scalar()? - expected).abs() < TOL);
+        let result = Problem::minimize(objective)
+            .constraint(x.eq(column.clone()))
+            .solve()?;
+        assert_eq!(result.status, SolveStatus::Optimal);
+        assert!((result.value.unwrap() - expected).abs() < TOL);
+    }
+    Ok(())
+}
 
 fn assert_cumsum_constraint_values(
     cumulative: &Expr,
@@ -14,19 +193,25 @@ fn assert_cumsum_constraint_values(
     solution: &Solution,
     expected: &[f64],
 ) {
+    const CUMSUM_TOL: f64 = 1e-6;
+
     assert_eq!(solution.status, SolveStatus::Optimal);
     assert_eq!(cumulative.shape(), output.shape());
-    let evaluated = cumulative.eval(solution).unwrap();
-    let solved = output.eval(solution).unwrap();
+    let evaluated = cumulative.value(solution).unwrap();
+    let solved = output.value(solution).unwrap();
     let rows = output.shape().rows();
     for (index, &expected) in expected.iter().enumerate() {
         let position = (index % rows, index / rows);
         assert!(
-            (solved[position] - expected).abs() < TOL,
+            (solved[position] - expected).abs() < CUMSUM_TOL,
             "entry {position:?}: expected {expected}, got {}",
             solved[position]
         );
-        assert!((evaluated[position] - expected).abs() < TOL);
+        assert!(
+            (evaluated[position] - expected).abs() < CUMSUM_TOL,
+            "evaluated entry {position:?}: expected {expected}, got {}",
+            evaluated[position]
+        );
     }
 }
 
@@ -126,7 +311,7 @@ fn cumsum_constraints_preserve_affine_offsets_and_constants() {
 }
 
 #[test]
-fn cumsum_matrix_objective_finds_columnwise_optimizer() {
+fn cumsum_matrix_objective_finds_columnwise_optimizer() -> Result<()> {
     let x = variable((2, 2));
     let objective = sum(&cumsum(&x)) - select(&x, AxisIndex::Index(1), AxisIndex::Index(0));
     let solution = Problem::minimize(objective.clone())
@@ -142,19 +327,12 @@ fn cumsum_matrix_objective_finds_columnwise_optimizer() {
         assert!((solved[(index % 2, index / 2)] - expected).abs() < TOL);
     }
     assert!(solution.value.unwrap().abs() < TOL);
-    assert!(
-        objective
-            .eval(&solution)
-            .unwrap()
-            .as_scalar()
-            .unwrap()
-            .abs()
-            < TOL
-    );
+    assert!(objective.value(&solution)?.as_scalar()?.abs() < TOL);
+    Ok(())
 }
 
 #[test]
-fn diagonal_objectives_distinguish_vectors_and_matrices() {
+fn diagonal_objectives_distinguish_vectors_and_matrices() -> Result<()> {
     for (shape, entries, expected, scalar_diagonal) in [
         (Shape::scalar(), vec![2.0], 2.0, true),
         (Shape::vector(2), vec![2.0, 3.0], 5.0, false),
@@ -179,17 +357,15 @@ fn diagonal_objectives_distinguish_vectors_and_matrices() {
                 let solution = builder.constraint(x.eq(values.clone())).solve().unwrap();
                 assert_eq!(solution.status, SolveStatus::Optimal);
                 assert!((solution.value.unwrap() - expected).abs() < TOL);
-                assert!(
-                    (objective.eval(&solution).unwrap().as_scalar().unwrap() - expected).abs()
-                        < TOL
-                );
+                assert!((objective.value(&solution)?.as_scalar()? - expected).abs() < TOL);
             }
         }
     }
+    Ok(())
 }
 
 #[test]
-fn rectangular_trace_objectives() {
+fn rectangular_trace_objectives() -> Result<()> {
     for (rows, cols, expected) in [(2, 1, 2.0), (1, 2, 2.0), (2, 3, 4.0), (3, 2, 4.0)] {
         let x = variable((rows, cols));
         let objective = trace(&x);
@@ -202,11 +378,10 @@ fn rectangular_trace_objectives() {
             let solution = builder.constraint(x.eq(2.0)).solve().unwrap();
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert!((solution.value.unwrap() - expected).abs() < TOL);
-            assert!(
-                (objective.eval(&solution).unwrap().as_scalar().unwrap() - expected).abs() < TOL
-            );
+            assert!((objective.value(&solution)?.as_scalar()? - expected).abs() < TOL);
         }
     }
+    Ok(())
 }
 
 /// Sparse constants retain their entries during canonicalization.
@@ -453,7 +628,7 @@ fn test_index_slice_in_constraint() {
 }
 
 #[test]
-fn empty_slice_sums_preserve_fixed_variables() {
+fn empty_slice_sums_preserve_fixed_variables() -> Result<()> {
     use cvxrust::atoms::slice;
 
     let vector = variable(3);
@@ -474,12 +649,13 @@ fn empty_slice_sums_preserve_fixed_variables() {
             .unwrap();
         assert_eq!(solution.status, SolveStatus::Optimal);
         assert!(solution.value.unwrap().abs() < TOL);
-        assert_eq!(empty.value(&solution).size(), 0);
-        assert!(sum(&empty).value(&solution).as_scalar().unwrap().abs() < TOL);
+        assert_eq!(empty.value(&solution)?.size(), 0);
+        assert!(sum(&empty).value(&solution)?.as_scalar()?.abs() < TOL);
         let values = &solution[x];
         assert_eq!(values.shape(), (x.shape().rows(), x.shape().cols()));
         assert!(values.iter().all(|value| (value - 1.0).abs() < TOL));
     }
+    Ok(())
 }
 
 #[test]
@@ -540,7 +716,7 @@ fn empty_variables_preserve_shapes_on_recovery() {
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert!(solution.value.unwrap().abs() < TOL);
             assert_eq!(solution.primal.as_ref().unwrap().len(), 1);
-            let value = x.value(&solution);
+            let value = x.value(&solution).unwrap();
             assert_eq!(value.size(), 0);
             assert_eq!(value.shape().rows(), shape.rows());
             assert_eq!(value.shape().cols(), shape.cols());
@@ -558,7 +734,7 @@ fn empty_slice_sums_solve_without_explicit_constraints() {
         let solution = Problem::minimize(sum(&empty)).solve().unwrap();
         assert_eq!(solution.status, SolveStatus::Optimal);
         assert!(solution.value.unwrap().abs() < TOL);
-        assert_eq!(empty.value(&solution).size(), 0);
+        assert_eq!(empty.value(&solution).unwrap().size(), 0);
     }
 }
 

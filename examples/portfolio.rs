@@ -16,9 +16,15 @@ SPDX-License-Identifier: Apache-2.0
 
 use cvxrust::prelude::*;
 
-fn main() {
-    println!("=== Portfolio Optimization ===\n");
+pub struct Portfolio {
+    pub target_return: f64,
+    pub weights: Array,
+    pub expected_return: f64,
+    pub variance: f64,
+    pub return_dual: f64,
+}
 
+fn optimize(target_return: f64) -> Result<Portfolio> {
     // 4 assets with different risk/return profiles
     let mu = constant_vec(vec![0.12, 0.10, 0.07, 0.05]);
 
@@ -31,86 +37,79 @@ fn main() {
         -0.01,  0.00,  0.00,  0.01,
     ], 4, 4);
 
-    println!("Assets: A, B, C, D");
-    println!("Expected returns: [12%, 10%, 7%, 5%]");
-    println!("Target return: 9%\n");
-
-    // Portfolio weights
     let x = variable(4);
-
-    // Objective: minimize portfolio variance
     let risk = quad_form(&x, &sigma);
-
-    // Solve
-    let target_return = 0.09;
+    let expected_return = dot(&mu, &x);
     let solution = Problem::minimize(risk)
         .subject_to([
-            constraint!((dot(&mu, &x)) >= target_return),
+            constraint!(expected_return >= target_return),
             constraint!((sum(&x)) == 1.0),
             constraint!(x >= 0.0),
         ])
-        .solve()
-        .expect("Failed to solve");
+        .solve()?;
 
-    // Results
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    let variance = solution.value.unwrap();
+    assert!(variance.is_finite() && variance > 0.0);
+    let expected_return = expected_return.value(&solution)?.as_scalar()?;
+    assert!(expected_return.is_finite());
+    let return_dual = solution
+        .constraint_dual(0)
+        .expect("missing return constraint dual");
+
+    Ok(Portfolio {
+        target_return,
+        weights: x.value(&solution)?,
+        expected_return,
+        variance,
+        return_dual,
+    })
+}
+
+pub fn portfolios() -> Result<(Portfolio, Vec<Portfolio>)> {
+    let portfolio = optimize(0.09)?;
+    let mut frontier = Vec::new();
+    for target in [0.06, 0.08, 0.10, 0.12] {
+        frontier.push(optimize(target)?);
+    }
+    Ok((portfolio, frontier))
+}
+
+#[cfg(not(test))]
+fn main() -> Result<()> {
+    let (portfolio, frontier) = portfolios()?;
+    println!("Assets: A, B, C, D");
+    println!("Expected returns: [12%, 10%, 7%, 5%]");
+    println!("Target return: {:.0}%\n", portfolio.target_return * 100.0);
+
     println!("Optimal Portfolio:");
-    let portfolio = x.value(&solution);
-    let assets = ["A", "B", "C", "D"];
-
-    for i in 0..4 {
-        println!("  Asset {}: {:.2}%", assets[i], portfolio[(i, 0)] * 100.0);
+    for (i, asset) in ["A", "B", "C", "D"].iter().enumerate() {
+        println!("  Asset {asset}: {:.2}%", portfolio.weights[(i, 0)] * 100.0);
     }
 
-    // Expression values: evaluate return and risk directly
-    let actual_return = dot(&mu, &x).value(&solution).as_scalar().unwrap();
+    let std_dev = portfolio.variance.sqrt();
     println!(
-        "  Actual return (expression eval): {:.2}%",
-        actual_return * 100.0
+        "  Expected return: {:.2}%",
+        portfolio.expected_return * 100.0
+    );
+    println!("  Risk (std dev): {:.2}%", std_dev * 100.0);
+    println!("  Sharpe ratio: {:.4}", portfolio.expected_return / std_dev);
+
+    // The dual gives the marginal cost of increasing the return target.
+    println!("  Return constraint dual: {:.4}", portfolio.return_dual);
+    println!(
+        "  Estimated variance increase per percentage point: {:.4}",
+        portfolio.return_dual * 0.01
     );
 
-    let variance = solution.value.unwrap();
-    let std_dev = variance.sqrt();
-    println!("\nPortfolio Statistics:");
-    println!("  Expected return: 9.00%");
-    println!("  Risk (std dev): {:.2}%", std_dev * 100.0);
-    println!("  Sharpe ratio: {:.4}", 0.09 / std_dev);
-
-    // Dual variables (shadow prices)
-    println!("\nDual Variables (Shadow Prices):");
-    if let Some(dual_return) = solution.constraint_dual(0) {
-        // The dual of the return constraint tells us the marginal cost
-        // of increasing the return target (in terms of variance)
-        println!("  Return constraint dual: {:.4}", dual_return);
-        println!("  Interpretation: Increasing target return by 1% would");
+    println!("\nEfficient Frontier:");
+    for point in frontier {
         println!(
-            "  increase portfolio variance by ~{:.4}",
-            dual_return.abs() * 0.01
+            "  Target: {:.1}%  Return: {:.2}%  Risk: {:.2}%",
+            point.target_return * 100.0,
+            point.expected_return * 100.0,
+            point.variance.sqrt() * 100.0
         );
     }
-
-    // Efficient frontier
-    println!("\n--- Efficient Frontier ---\n");
-
-    for &target in &[0.06, 0.08, 0.10, 0.12] {
-        let y = variable(4);
-        let risk_y = quad_form(&y, &sigma);
-
-        if let Ok(sol) = Problem::minimize(risk_y)
-            .subject_to([
-                constraint!((dot(&mu, &y)) >= target),
-                constraint!((sum(&y)) == 1.0),
-                constraint!(y >= 0.0),
-            ])
-            .solve()
-        {
-            let std = sol.value.unwrap().sqrt();
-            println!(
-                "  Return: {:.1}%  →  Risk: {:.2}%",
-                target * 100.0,
-                std * 100.0
-            );
-        }
-    }
-
-    println!("\nHigher returns require accepting higher risk!");
+    Ok(())
 }

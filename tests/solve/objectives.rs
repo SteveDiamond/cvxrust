@@ -13,6 +13,7 @@ use std::sync::Arc;
 fn objectives_require_exactly_one_entry() {
     for objective in [
         variable(2),
+        variable((usize::MAX, usize::MAX)),
         constant_vec(vec![1.0, 2.0]),
         constant_matrix(vec![1.0, 2.0], 1, 2),
         constant_matrix(vec![1.0; 4], 2, 2),
@@ -31,6 +32,113 @@ fn objectives_require_exactly_one_entry() {
 }
 
 #[test]
+fn solve_rejects_variables_with_more_than_two_axes() {
+    let x = variable(vec![1, 1, 2]);
+    for problem in [
+        Problem::minimize(sum(&x)),
+        Problem::minimize(sum_axis(&x, 2)),
+        Problem::minimize(constant(0.0)).constraint(sum(&x).eq(1.0)),
+    ] {
+        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+    }
+}
+
+#[test]
+fn solve_rejects_targets_with_more_than_two_axes() {
+    let x = variable(());
+    for expr in [
+        promote(&x, vec![1, 1, 2]),
+        promote(&constant(3.0), vec![1, 1, 2]),
+        reshape(&x, vec![1, 1, 1]),
+        ones(vec![1, 1, 2]),
+        zeros(vec![1, 1, 2]),
+    ] {
+        for problem in [
+            Problem::minimize(sum(&expr)).constraint(x.eq(3.0)),
+            Problem::minimize(x.clone()).constraint(sum(&expr).eq(3.0)),
+        ] {
+            assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+        }
+    }
+}
+
+#[test]
+fn solve_checks_each_variable_occurrence_before_deduplication() {
+    let x = variable(());
+    let mut other = x.clone();
+    let Expr::Variable(data) = &mut other else {
+        unreachable!()
+    };
+    data.shape = vec![1, 1, 2].into();
+
+    for problem in [
+        Problem::minimize(sum_axis(&other, 2)).constraint(x.eq(1.0)),
+        Problem::minimize(constant(0.0)).subject_to([sum(&other).eq(1.0), x.eq(1.0)]),
+    ] {
+        let problem = problem.build();
+        assert_eq!(
+            problem.variable_shapes(),
+            vec![(x.variable_id().unwrap(), Shape::scalar())]
+        );
+        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+    }
+}
+
+#[test]
+fn shared_variable_ids_require_matching_storage_dimensions() -> Result<()> {
+    let x = variable(2);
+    let with_shape = |shape| {
+        let Expr::Variable(mut data) = x.clone() else {
+            unreachable!()
+        };
+        data.shape = shape;
+        Expr::Variable(data)
+    };
+
+    for shape in [Shape::scalar(), Shape::vector(0), Shape::matrix(1, 2)] {
+        let other = with_shape(shape);
+        for problem in [
+            Problem::minimize(sum(&x)).constraint(other.eq(1.0)),
+            Problem::minimize(constant(0.0)).subject_to([sum(&other).eq(2.0), x.eq(1.0)]),
+        ] {
+            assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+        }
+    }
+
+    let column = with_shape(Shape::matrix(2, 1));
+    let solution = Problem::minimize(sum(&x))
+        .constraint(column.eq(1.0))
+        .solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    assert_abs_diff_eq!(solution.value.unwrap(), 2.0, epsilon = 1e-7);
+    Ok(())
+}
+
+#[test]
+fn objective_size_is_checked_before_collecting_its_variables() {
+    let expected = Problem::minimize(variable(2)).solve().unwrap_err();
+    // The promotion determines the output size independently of its input.
+    let invalid = variable(vec![1, 1, 2]);
+    let objective = promote(&sum(&invalid), 2);
+    let actual = Problem::minimize(objective).solve().unwrap_err();
+    assert!(matches!(actual, CvxError::InvalidProblem(_)));
+    assert_eq!(actual.to_string(), expected.to_string());
+}
+
+#[test]
+fn objective_size_is_checked_before_constraints() {
+    let objective = variable(2);
+    let expected = Problem::minimize(objective.clone()).solve().unwrap_err();
+    let invalid = variable(vec![1, 1, 2]);
+    let actual = Problem::minimize(objective)
+        .constraint(sum(&invalid).eq(1.0))
+        .solve()
+        .unwrap_err();
+    assert!(matches!(actual, CvxError::InvalidProblem(_)));
+    assert_eq!(actual.to_string(), expected.to_string());
+}
+
+#[test]
 fn objective_size_is_checked_before_dcp() {
     for (shape, scalar) in [(Shape::scalar(), true), (Shape::vector(2), false)] {
         let problem = Problem::maximize(power(&variable(shape), 2.0)).build();
@@ -44,7 +152,7 @@ fn objective_size_is_checked_before_dcp() {
 }
 
 #[test]
-fn scalar_objective_representations_preserve_values() {
+fn scalar_objective_representations_preserve_values() -> Result<()> {
     for value in [-3.0, 0.0, 2.0] {
         for objective in [
             constant(value),
@@ -86,13 +194,14 @@ fn scalar_objective_representations_preserve_values() {
             let solution = problem.solve().unwrap();
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert_abs_diff_eq!(solution.value.unwrap(), 13.0, epsilon = 1e-7);
-            assert_abs_diff_eq!(solution.try_value(&x).unwrap(), 2.0, epsilon = 1e-7);
+            assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 2.0, epsilon = 1e-7);
         }
     }
+    Ok(())
 }
 
 #[test]
-fn sparse_scalar_objectives_compose() {
+fn sparse_scalar_objectives_compose() -> Result<()> {
     let x = variable(2);
     let scalar = constant_sparse(csc_from_triplets(1, 1, vec![0], vec![0], vec![2.0]));
     for (objective, expected) in [
@@ -114,18 +223,13 @@ fn sparse_scalar_objectives_compose() {
             };
             assert_abs_diff_eq!(solution.value.unwrap(), expected, epsilon = 1e-7);
             assert_abs_diff_eq!(
-                problem
-                    .objective
-                    .expr()
-                    .eval(&solution)
-                    .unwrap()
-                    .as_scalar()
-                    .unwrap(),
+                problem.objective.expr().value(&solution)?.as_scalar()?,
                 expected,
                 epsilon = 1e-7
             );
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -239,7 +343,7 @@ fn vector_matrix_objectives_preserve_vector_results() {
             let solution = builder.constraint(constraint.clone()).solve().unwrap();
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert_abs_diff_eq!(solution.value.unwrap(), 10.0, epsilon = 1e-7);
-            let Array::Dense(values) = product.eval(&solution).unwrap() else {
+            let Array::Dense(values) = product.value(&solution).unwrap() else {
                 panic!("vector product must use column storage");
             };
             assert_eq!(values.shape(), (2, 1));

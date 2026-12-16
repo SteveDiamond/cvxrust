@@ -19,6 +19,7 @@ fn solve_sign_attribute(problem: &Problem, expected: f64) -> Solution {
         .objective
         .expr()
         .value(&solution)
+        .unwrap()
         .as_scalar()
         .unwrap();
     assert!(
@@ -39,11 +40,11 @@ fn assert_sign_attribute_infeasible(problem: Problem) {
 }
 
 #[test]
-fn sign_attribute_scalar_objectives() {
+fn sign_attribute_scalar_objectives() -> Result<()> {
     for (x, target) in [(variable(()).nonneg(), -1.0), (variable(()).nonpos(), 1.0)] {
         let problem = Problem::minimize(sum_squares(&(&x - constant(target)))).build();
         let solution = solve_sign_attribute(&problem, 1.0);
-        assert!(x.value(&solution).as_scalar().unwrap().abs() < TOL);
+        assert!(x.value(&solution)?.as_scalar()?.abs() < TOL);
     }
 
     let x = VariableBuilder::scalar().nonneg().build();
@@ -53,8 +54,9 @@ fn sign_attribute_scalar_objectives() {
         (y.clone(), Problem::maximize(y).build()),
     ] {
         let solution = solve_sign_attribute(&problem, 0.0);
-        assert!(variable.value(&solution).as_scalar().unwrap().abs() < TOL);
+        assert!(variable.value(&solution)?.as_scalar()?.abs() < TOL);
     }
+    Ok(())
 }
 
 #[test]
@@ -85,7 +87,7 @@ fn sign_attribute_vector_and_matrix_projection() {
                 .sum();
             let problem = Problem::minimize(sum_squares(&(&x - target))).build();
             let solution = solve_sign_attribute(&problem, objective_value);
-            let values = x.value(&solution);
+            let values = x.value(&solution).unwrap();
             for (i, expected) in expected.iter().enumerate() {
                 assert!((values[(i % shape.rows(), i / shape.rows())] - expected).abs() < TOL);
             }
@@ -128,7 +130,7 @@ fn sign_attribute_soc_arguments() {
 }
 
 #[test]
-fn sign_attribute_shared_aliases_and_repeated_solve() {
+fn sign_attribute_shared_aliases_and_repeated_solve() -> Result<()> {
     for reverse in [false, true] {
         let raw = variable(());
         let signed = raw.clone().nonneg();
@@ -144,14 +146,15 @@ fn sign_attribute_shared_aliases_and_repeated_solve() {
         for _ in 0..2 {
             let solution = solve_sign_attribute(&problem, 0.0);
             for alias in [&raw, &signed] {
-                assert!(alias.value(&solution).as_scalar().unwrap().abs() < TOL);
+                assert!(alias.value(&solution)?.as_scalar()?.abs() < TOL);
             }
         }
     }
+    Ok(())
 }
 
 #[test]
-fn sign_attribute_opposite_aliases_across_objective_and_constraints() {
+fn sign_attribute_opposite_aliases_across_objective_and_constraints() -> Result<()> {
     let raw = variable(());
     let positive = raw.clone().nonneg();
     let negative = raw.clone().nonpos();
@@ -165,14 +168,15 @@ fn sign_attribute_opposite_aliases_across_objective_and_constraints() {
                 .build();
             let solution = solve_sign_attribute(&problem, 0.0);
             for alias in [&raw, &positive, &negative] {
-                assert!(alias.value(&solution).as_scalar().unwrap().abs() < TOL);
+                assert!(alias.value(&solution)?.as_scalar()?.abs() < TOL);
             }
         }
     }
+    Ok(())
 }
 
 #[test]
-fn sign_attribute_unused_clone_does_not_constrain_problem() {
+fn sign_attribute_unused_clone_does_not_constrain_problem() -> Result<()> {
     for nonnegative in [true, false] {
         let raw = variable(());
         let _unused = if nonnegative {
@@ -188,12 +192,13 @@ fn sign_attribute_unused_clone_does_not_constrain_problem() {
         let problem = builder.subject_to([raw.ge(-1.0), raw.le(1.0)]).build();
         let expected = if nonnegative { -1.0 } else { 1.0 };
         let solution = solve_sign_attribute(&problem, expected);
-        assert!((raw.value(&solution).as_scalar().unwrap() - expected).abs() < TOL);
+        assert!((raw.value(&solution)?.as_scalar()? - expected).abs() < TOL);
     }
+    Ok(())
 }
 
 #[test]
-fn sign_attribute_setters_replace_previous_attribute() {
+fn sign_attribute_setters_replace_previous_attribute() -> Result<()> {
     for (x, target) in [
         (VariableBuilder::scalar().nonneg().nonpos().build(), -1.0),
         (VariableBuilder::scalar().nonpos().nonneg().build(), 1.0),
@@ -202,8 +207,9 @@ fn sign_attribute_setters_replace_previous_attribute() {
     ] {
         let problem = Problem::minimize(sum_squares(&(&x - constant(target)))).build();
         let solution = solve_sign_attribute(&problem, 0.0);
-        assert!((x.value(&solution).as_scalar().unwrap() - target).abs() < TOL);
+        assert!((x.value(&solution)?.as_scalar()? - target).abs() < TOL);
     }
+    Ok(())
 }
 
 #[test]
@@ -213,6 +219,7 @@ fn sign_attribute_dual_ignores_implicit_scalar_bound() {
         .constraint(x.ge(1.0))
         .solve()
         .unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     // The explicit x >= 1 bound is active; the implicit x >= 0 bound is slack.
     assert!((solution.constraint_dual(0).unwrap() - 1.0).abs() < TOL);
@@ -231,6 +238,7 @@ fn sign_attribute_duals_follow_mixed_constraint_order() {
         .subject_to([x.ge(1.0), y.eq(2.0)])
         .solve()
         .unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     // Stationarity gives multipliers 2 for x >= 1 and -3 for y - 2 == 0.
     assert!((solution.constraint_dual(0).unwrap() - 2.0).abs() < TOL);
@@ -249,6 +257,7 @@ fn sign_attribute_duals_skip_remaining_vector_components() {
         .subject_to([x.ge(constant_vec(vec![1.0, 2.0])), y.ge(-1.0)])
         .solve()
         .unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     // The vector constraint has dual [1, 2], and the scalar constraint has dual 3.
     assert!((solution.constraint_dual(0).unwrap() - 1.0).abs() < TOL);
@@ -269,6 +278,7 @@ fn sign_attribute_duals_map_soc_and_constraint_only_domains() {
         ])
         .solve()
         .unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     // At t = ||[3, 4]|| = 5, the SOC dual is [2, -1.2, -1.6].
     // The equality dual is [-1.2, -1.6], and y >= 1 has multiplier 3.
@@ -282,6 +292,7 @@ fn sign_attribute_duals_map_soc_and_constraint_only_domains() {
 fn sign_attribute_dual_absent_without_explicit_constraints() {
     let x = variable(()).nonneg();
     let solution = Problem::minimize(x).solve().unwrap();
+    assert_eq!(solution.status, SolveStatus::Optimal);
 
     assert!(solution.constraint_dual(0).is_none());
     assert!(solution.has_duals());

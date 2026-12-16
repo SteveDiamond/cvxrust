@@ -15,89 +15,78 @@ SPDX-License-Identifier: Apache-2.0
 
 use cvxrust::prelude::*;
 
-fn main() {
-    println!("=== LASSO Regression ===\n");
+pub struct Fit {
+    pub lambda: f64,
+    pub coefficients: Array,
+    pub objective: f64,
+    pub squared_error: f64,
+    pub l1_norm: f64,
+}
 
-    // Sparse regression problem: only 3 out of 10 coefficients are important
+fn fit(lambda: f64) -> Result<Fit> {
+    // Each line contains one feature column across the six samples.
     #[rustfmt::skip]
     let a = constant_matrix(vec![
-        1.0, 0.5, 0.2, 0.8, 0.1, 0.3, 0.4, 0.6, 0.2, 0.1,
-        0.8, 0.3, 0.1, 0.9, 0.2, 0.4, 0.3, 0.7, 0.1, 0.2,
-        0.6, 0.4, 0.3, 0.7, 0.3, 0.2, 0.5, 0.5, 0.3, 0.3,
-        0.9, 0.2, 0.4, 0.6, 0.1, 0.5, 0.2, 0.8, 0.4, 0.1,
-        0.7, 0.6, 0.2, 0.5, 0.4, 0.1, 0.6, 0.4, 0.2, 0.4,
-        0.5, 0.1, 0.5, 0.4, 0.2, 0.6, 0.1, 0.9, 0.1, 0.2,
+        1.0, 0.8, 0.6, 0.9, 0.7, 0.5,
+        0.5, 0.3, 0.4, 0.2, 0.6, 0.1,
+        0.2, 0.1, 0.3, 0.4, 0.2, 0.5,
+        0.8, 0.9, 0.7, 0.6, 0.5, 0.4,
+        0.1, 0.2, 0.3, 0.1, 0.4, 0.2,
+        0.3, 0.4, 0.2, 0.5, 0.1, 0.6,
+        0.4, 0.3, 0.5, 0.2, 0.6, 0.1,
+        0.6, 0.7, 0.5, 0.8, 0.4, 0.9,
+        0.2, 0.1, 0.3, 0.4, 0.2, 0.1,
+        0.1, 0.2, 0.3, 0.1, 0.4, 0.2,
     ], 6, 10);
 
-    // True model: y = 3*x_1 + 2*x_4 + 1*x_8 (sparse!)
-    let b = constant_vec(vec![4.6, 4.9, 3.7, 4.7, 3.5, 3.2]);
+    // Generate the observations from three nonzero coefficients.
+    let x_true = constant_vec(vec![3.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let b = matmul(&a, &x_true);
 
-    println!("Problem: Recover sparse coefficients (6 samples, 10 features)");
-    println!("True model: y = 3*x1 + 2*x4 + 1*x8\n");
-
-    // Standard least squares
-    println!("--- Least Squares (lambda = 0) ---\n");
-
-    let x_ls = variable(10);
-    let residual_ls = matmul(&a, &x_ls) - &b;
-
-    let solution_ls = Problem::minimize(sum_squares(&residual_ls))
-        .solve()
-        .expect("Failed to solve");
-
-    let x_ls_vals = x_ls.value(&solution_ls);
-    println!("Coefficients:");
-    for i in 0..10 {
-        println!("  x{}: {:.6}", i + 1, x_ls_vals[(i, 0)]);
-    }
-    println!("  Objective: {:.6}", solution_ls.value.unwrap());
-
-    // LASSO with moderate regularization
-    println!("\n--- LASSO (lambda = 0.5) ---\n");
-
-    let lambda = 0.5;
     let x = variable(10);
     let residual = matmul(&a, &x) - &b;
-    let objective = sum_squares(&residual) + constant(lambda) * norm1(&x);
+    let loss = sum_squares(&residual);
+    let penalty = norm1(&x);
 
-    let solution = Problem::minimize(objective)
-        .solve()
-        .expect("Failed to solve");
+    // With no regularization, solve ordinary least squares.
+    let objective = if lambda == 0.0 {
+        loss.clone()
+    } else {
+        &loss + lambda * &penalty
+    };
+    let solution = Problem::minimize(objective).solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    let value = solution.value.unwrap();
+    assert!(value.is_finite());
 
-    let x_vals = x.value(&solution);
-    println!("Coefficients:");
-    for i in 0..10 {
-        let val = x_vals[(i, 0)];
-        let marker = if val.abs() > 0.1 { " <--" } else { "" };
-        println!("  x{}: {:.6}{}", i + 1, val, marker);
+    // Evaluate the two terms at the same solution.
+    Ok(Fit {
+        lambda,
+        coefficients: x.value(&solution)?,
+        objective: value,
+        squared_error: loss.value(&solution)?.as_scalar()?,
+        l1_norm: penalty.value(&solution)?.as_scalar()?,
+    })
+}
+
+// Compare ordinary least squares with two levels of L1 regularization.
+pub fn regularization_path() -> Result<Vec<Fit>> {
+    [0.0, 0.5, 1.0].into_iter().map(fit).collect()
+}
+
+#[cfg(not(test))]
+fn main() -> Result<()> {
+    println!("Recover sparse coefficients from 6 samples and 10 features");
+    println!("True model: y = 3*x1 + 2*x4 + x8");
+
+    for fit in regularization_path()? {
+        println!("\nlambda = {}", fit.lambda);
+        println!("  Objective: {:.6}", fit.objective);
+        println!("  Squared error: {:.6}", fit.squared_error);
+        println!("  L1 norm: {:.6}", fit.l1_norm);
+        for i in 0..fit.coefficients.size() {
+            println!("  x{}: {:.6}", i + 1, fit.coefficients[(i, 0)]);
+        }
     }
-    println!("  Objective: {:.6}", solution.value.unwrap());
-
-    // Expression values: inspect individual terms
-    let fit_err = sum_squares(&residual).value(&solution).as_scalar().unwrap();
-    let l1_pen = norm1(&x).value(&solution).as_scalar().unwrap();
-    println!("  Fit error (expression eval):   {:.6}", fit_err);
-    println!("  L1 penalty (expression eval):  {:.6}", l1_pen);
-
-    // LASSO with strong regularization
-    println!("\n--- LASSO (lambda = 1.0) ---\n");
-
-    let lambda2 = 1.0;
-    let x2 = variable(10);
-    let residual2 = matmul(&a, &x2) - &b;
-    let objective2 = sum_squares(&residual2) + constant(lambda2) * norm1(&x2);
-
-    let solution2 = Problem::minimize(objective2)
-        .solve()
-        .expect("Failed to solve");
-
-    let x2_vals = x2.value(&solution2);
-    println!("Coefficients:");
-    for i in 0..10 {
-        let val = x2_vals[(i, 0)];
-        let marker = if val.abs() > 0.1 { " <--" } else { "" };
-        println!("  x{}: {:.6}{}", i + 1, val, marker);
-    }
-    println!("  Objective: {:.6}", solution2.value.unwrap());
-    println!("\nConclusion: LASSO identifies the sparse structure!");
+    Ok(())
 }

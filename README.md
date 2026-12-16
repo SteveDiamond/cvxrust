@@ -31,19 +31,22 @@ cvxrust = "0.1"
 ```rust
 use cvxrust::prelude::*;
 
-// Minimize ||x||_2 subject to sum(x) = 1, x >= 0
-let x = variable(5);
+fn main() -> Result<()> {
+    // Minimize ||x||_2 subject to sum(x) = 1, x >= 0
+    let x = variable(5);
 
-let solution = Problem::minimize(norm2(&x))
-    .subject_to([
-        constraint!((sum(&x)) == 1.0),
-        constraint!(x >= 0.0),
-    ])
-    .solve()
-    .unwrap();
+    let solution = Problem::minimize(norm2(&x))
+        .subject_to([
+            constraint!((sum(&x)) == 1.0),
+            constraint!(x >= 0.0),
+        ])
+        .solve()?;
 
-println!("Optimal value: {}", solution.value.unwrap());
-println!("x = {:?}", &solution[&x]);
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    println!("Optimal value: {}", solution.value.unwrap());
+    println!("x = {:?}", x.value(&solution)?);
+    Ok(())
+}
 ```
 
 ## Building and Testing
@@ -162,11 +165,11 @@ assert_eq!(solution.status, SolveStatus::Optimal);
 // Get optimal objective value
 let value = solution.value.unwrap();
 
-// Get variable values using indexing
-let x_val = &solution[&x];
+// Get variable values
+let x_val = x.value(&solution)?;
 
 // Get scalar value
-let t_val = solution.value(&t);
+let t_val = t.value(&solution)?.as_scalar()?;
 
 // Access dual variables (shadow prices)
 let duals = solution.duals();

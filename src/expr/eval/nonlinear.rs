@@ -18,19 +18,90 @@ pub(super) fn eval_norm1(a: &Array) -> f64 {
     }
 }
 
-pub(super) fn eval_norm2(a: &Array) -> f64 {
-    if let Some(value) = a.as_scalar() {
-        return value.abs();
+// The sum of squares is (sum + residual) * scale^2. Keep the low bits
+// separate for division to avoid rounding the numerator twice.
+struct ScaledSquares {
+    sum: f64,
+    residual: f64,
+    scale: f64,
+}
+
+// Return the rounded sum and its lost low bits (FastTwoSum).
+fn add_with_error(a: f64, b: f64) -> (f64, f64) {
+    let sum = a + b;
+    let error = if a.abs() >= b.abs() {
+        (a - sum) + b
+    } else {
+        (b - sum) + a
+    };
+    (sum, error)
+}
+
+fn scaled_squares(a: &Array) -> ScaledSquares {
+    let values = match a {
+        Array::Scalar(v) => std::slice::from_ref(v),
+        Array::Dense(m) => m.as_slice(),
+        Array::Sparse(m) => m.values(),
+    };
+
+    let mut largest = 0.0_f64;
+    for &value in values {
+        if value.is_nan() {
+            largest = f64::NAN;
+            break;
+        }
+        largest = largest.max(value.abs());
     }
-    match a {
-        Array::Scalar(v) => v.abs(),
-        Array::Dense(m) => m.iter().map(|x| x * x).sum::<f64>().sqrt(),
-        Array::Sparse(m) => m.values().iter().map(|x| x * x).sum::<f64>().sqrt(),
+    if largest == 0.0 || !largest.is_finite() {
+        return ScaledSquares {
+            sum: largest,
+            residual: 0.0,
+            scale: 1.0,
+        };
+    }
+
+    // Keep only the exponent to scale by an exact power of two.
+    let exponent = largest.to_bits() & f64::INFINITY.to_bits();
+    let scale = f64::from_bits(exponent).max(f64::MIN_POSITIVE);
+    let mut sum = 0.0;
+    // Keep product errors separate from the larger addition errors.
+    let mut addition_error = 0.0;
+    let mut product_error = 0.0;
+    for &value in values {
+        let x = value / scale;
+        let square = x * x;
+        let (next, error) = add_with_error(sum, square);
+        addition_error += error;
+        product_error += x.mul_add(x, -square);
+        sum = next;
+    }
+    // Keep the low bits of the correction until after rounding the sum.
+    // They can decide which side of a midpoint the quotient lies on.
+    let (sum, remainder) = add_with_error(sum, addition_error);
+    let (correction, tail) = add_with_error(remainder, product_error);
+    let (sum, residual) = add_with_error(sum, correction);
+    ScaledSquares {
+        sum,
+        residual: residual + tail,
+        scale,
     }
 }
 
+pub(super) fn eval_norm2(a: &Array) -> f64 {
+    if let Some(value) = a.scalar_entry() {
+        return value.abs();
+    }
+    let squares = scaled_squares(a);
+    squares.scale * squares.sum.sqrt()
+}
+
+pub(super) fn eval_sum_squares(a: &Array) -> f64 {
+    let squares = scaled_squares(a);
+    squares.sum * squares.scale * squares.scale
+}
+
 pub(super) fn eval_norminf(a: &Array) -> f64 {
-    if let Some(value) = a.as_scalar() {
+    if let Some(value) = a.scalar_entry() {
         return value.abs();
     }
     match a {
@@ -89,22 +160,45 @@ pub(super) fn eval_minimum(arrays: Vec<(Array, Shape)>) -> crate::Result<Array> 
 }
 
 pub(super) fn eval_quad_form(x: Array, p: Array) -> crate::Result<Array> {
-    let xm = arr_to_dense(x);
-    let pm = arr_to_dense(p);
-    if pm.nrows() != pm.ncols() || xm.nrows() != pm.nrows() {
+    let x_shape = x.shape();
+    let p_shape = p.shape();
+    if x_shape.cols() != 1 || p_shape.rows() != p_shape.cols() || x_shape.rows() != p_shape.rows() {
         return Err(crate::CvxError::InvalidProblem(
             "Shape mismatch in quad_form".into(),
         ));
     }
     // x^T P x
+    let xm = arr_to_dense(x);
+    let pm = arr_to_dense(p);
     let result = (xm.transpose() * &pm * &xm)[(0, 0)];
     Ok(Array::Scalar(result))
 }
 
 pub(super) fn eval_quad_over_lin(x: Array, y: Array) -> crate::Result<Array> {
-    let norm_sq = eval_norm2(&x).powi(2);
-    let y_val = y.as_scalar().ok_or_else(|| {
+    let y_val = y.scalar_entry().ok_or_else(|| {
         crate::CvxError::InvalidProblem("quad_over_lin: denominator must be scalar".into())
     })?;
-    Ok(Array::Scalar(norm_sq / y_val))
+    let ScaledSquares {
+        sum,
+        scale,
+        residual,
+    } = scaled_squares(&x);
+    // Apply the low bits and the division remainder in the same units.
+    let denominator = y_val / scale / scale;
+    if residual != 0.0 && denominator.is_normal() {
+        let quotient = sum / denominator;
+        if quotient.is_normal() {
+            let remainder = (-quotient).mul_add(denominator, sum) + residual;
+            return Ok(Array::Scalar(quotient + remainder / denominator));
+        }
+    }
+    // Divide directly whenever the numerator is representable normally.
+    // Otherwise distribute the scale to avoid overflow or underflow.
+    let numerator = sum * scale * scale;
+    let quotient = if numerator.is_normal() {
+        numerator / y_val
+    } else {
+        (sum / (y_val / scale)) * scale
+    };
+    Ok(Array::Scalar(quotient))
 }

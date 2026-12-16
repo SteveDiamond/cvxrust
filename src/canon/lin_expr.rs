@@ -89,27 +89,22 @@ impl LinExpr {
 
     /// Add two linear expressions.
     pub fn add(&self, other: &LinExpr) -> LinExpr {
-        let new_shape =
-            if self.shape.rows() == other.shape.rows() && self.shape.cols() == other.shape.cols() {
-                if self.shape.is_vector() {
-                    self.shape.clone()
-                } else if other.shape.is_vector() {
-                    other.shape.clone()
-                } else {
-                    self.shape.clone()
-                }
-            } else if self.shape.is_scalar_like() && !other.shape.is_scalar_like() {
-                other.shape.clone()
-            } else if other.shape.is_scalar_like() && !self.shape.is_scalar_like() {
-                self.shape.clone()
-            } else if self.shape.size() == other.shape.size() {
-                Shape::vector(self.shape.size())
-            } else {
-                panic!(
-                    "cannot add linear expressions with shapes {} and {}",
-                    self.shape, other.shape
-                )
-            };
+        let new_shape = if (self.shape.rows() == other.shape.rows()
+            && self.shape.cols() == other.shape.cols())
+            || self.shape.is_scalar_like()
+            || other.shape.is_scalar_like()
+        {
+            self.shape
+                .broadcast(&other.shape)
+                .expect("matching dimensions and scalar operands can always broadcast")
+        } else if self.shape.size() == other.shape.size() {
+            Shape::vector(self.shape.size())
+        } else {
+            panic!(
+                "cannot add linear expressions with shapes {} and {}",
+                self.shape, other.shape
+            )
+        };
         let new_size = new_shape.size();
 
         // Optimization: if self has no coefficients, just clone other's

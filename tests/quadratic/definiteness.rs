@@ -30,7 +30,7 @@ fn quad_form_rejects_nearly_symmetric_indefinite_matrices() {
 }
 
 #[test]
-fn quad_form_accepts_nearly_symmetric_definite_matrices() {
+fn quad_form_accepts_nearly_symmetric_definite_matrices() -> Result<()> {
     let off_diagonal = 1.0 + 4.5e-11;
     for sign in [1.0, -1.0] {
         let x = variable(2);
@@ -48,18 +48,21 @@ fn quad_form_accepts_nearly_symmetric_definite_matrices() {
         let problem = objective.constraint(sum(&x).eq(1.0)).build();
         assert!(problem.is_dcp());
         let solution = problem.solve().unwrap();
+        assert_eq!(solution.status, SolveStatus::Optimal);
         let expected = sign * (2.0 + off_diagonal) / 2.0;
         assert!((solution.value.unwrap() - expected).abs() < 1e-6);
-        assert!((q.value(&solution).as_scalar().unwrap() - expected).abs() < 1e-6);
+        assert!((q.value(&solution)?.as_scalar()? - expected).abs() < 1e-6);
 
         let bound = if sign > 0.0 { q.le(1.0) } else { q.ge(-1.0) };
         let problem = Problem::maximize(sum(&x)).constraint(bound).build();
         assert!(problem.is_dcp());
         let solution = problem.solve().unwrap();
+        assert_eq!(solution.status, SolveStatus::Optimal);
         let expected = (2.0 / (2.0 + off_diagonal)).sqrt();
         assert!((solution.value.unwrap() - expected).abs() < 1e-6);
-        assert!((q.value(&solution).as_scalar().unwrap() - sign).abs() < 1e-6);
+        assert!((q.value(&solution)?.as_scalar()? - sign).abs() < 1e-6);
     }
+    Ok(())
 }
 
 #[test]

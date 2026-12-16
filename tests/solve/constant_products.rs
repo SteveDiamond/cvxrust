@@ -19,7 +19,7 @@ fn assert_optimal(problem: Problem, expected: f64) {
         problem
             .objective
             .expr()
-            .eval(&solution)
+            .value(&solution)
             .unwrap()
             .as_scalar()
             .unwrap(),
@@ -166,7 +166,7 @@ fn nonlinear_constant_matmul_preserves_vector_operands_and_results() {
             expected.iter().sum::<f64>(),
             epsilon = TOL
         );
-        let actual = expression.eval(&solution).unwrap();
+        let actual = expression.value(&solution).unwrap();
         for (i, expected) in expected.into_iter().enumerate() {
             assert_abs_diff_eq!(actual[(i, 0)], expected, epsilon = TOL);
         }
