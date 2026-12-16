@@ -35,20 +35,33 @@ pub(crate) fn sparse_reduction_input(expr: &Expr) -> Option<&Array> {
         .filter(|v| matches!(v, Array::Sparse(_)))
 }
 
-/// Keep even overflowing sparse reductions scalar. Indexing may discard them
-/// before we check the final conic data for nonfinite entries.
+/// Keep overflowing reductions scalar. Indexing may discard them before we
+/// check the final conic data for nonfinite entries.
 pub(crate) fn evaluate_for_canonicalization(expr: &Expr) -> Option<ConstantEvaluation> {
-    let Some(input) = sparse_reduction_input(expr) else {
+    let Some(input) = reduction_input(expr) else {
         return evaluate_constant(expr);
     };
-    let mut values = vec![input.clone()];
+    if expr.has_variables() {
+        return None;
+    }
+
+    let mut values = Vec::new();
+    let mut invalid = false;
+    if let Some(value) = input.constant_value() {
+        values.push(value.clone());
+    } else {
+        match evaluate_constant(input)? {
+            ConstantEvaluation::Value(value) => values.push(value),
+            ConstantEvaluation::InvalidDomain => invalid = true,
+        }
+    }
     if let ExprKind::QuadOverLin(_, y) = expr.kind() {
         match evaluate_constant(y)? {
             ConstantEvaluation::Value(value) => values.push(value),
-            ConstantEvaluation::InvalidDomain => return Some(ConstantEvaluation::InvalidDomain),
+            ConstantEvaluation::InvalidDomain => invalid = true,
         }
     }
-    fold_node(expr, values, false)
+    fold_node(expr, values, invalid)
 }
 
 /// Return None for variable-dependent or unsupported numerical expressions.

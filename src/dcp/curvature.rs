@@ -113,8 +113,8 @@ impl PsdStatus {
 impl Expr {
     /// Get the curvature of this expression.
     pub fn curvature(&self) -> Curvature {
-        // A sparse reduction that overflows is still constant. Indexing may
-        // discard it before the compiled coefficients are checked.
+        // Indexing may discard an overflowing reduction before the compiled
+        // coefficients are checked.
         if evaluate_for_canonicalization(self).is_some() {
             return Curvature::Constant;
         }

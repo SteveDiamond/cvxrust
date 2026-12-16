@@ -110,17 +110,25 @@ fn sparse_norms_reject_nonfinite_totals_before_solving() {
 }
 
 #[test]
-fn indexing_can_discard_overflowing_sparse_reductions() -> Result<()> {
+fn indexing_can_discard_overflowing_reductions() -> Result<()> {
     let rows = isize::MAX as usize / size_of::<f64>();
     let matrix =
         CscMatrix::try_from_csc_data(rows, 2, vec![0, 2, 2], vec![0, rows - 1], vec![f64::MAX; 2])
             .unwrap();
     let x = constant(matrix);
+    let dense = constant(DMatrix::from_element(2, 2, f64::MAX));
     for reduced in [
         sum(&x),
         norm(&x, 1.0),
         sum_squares(&x),
         quad_over_lin(&x, &constant(1.0)),
+        norm(&dense, 1.0),
+        norm(&dense, f64::INFINITY),
+        norm(&transpose(&dense), f64::INFINITY),
+        norm(&slice(&dense, 0, 1), f64::INFINITY),
+        sum(&dense),
+        sum_squares(&dense),
+        quad_over_lin(&dense, &constant(1.0)),
     ] {
         let problem = Problem::minimize(reduced.clone());
         assert!(matches!(
