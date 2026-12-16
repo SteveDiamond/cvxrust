@@ -21,7 +21,7 @@ pub(super) fn reduction_input(expr: &Expr) -> Option<&Expr> {
         ExprKind::Norm1(x)
         | ExprKind::Norm2(x)
         | ExprKind::NormInf(x)
-        | ExprKind::MatrixNorm(x, _)
+        | ExprKind::InducedNorm(x, _)
         | ExprKind::Sum(x, None)
         | ExprKind::SumSquares(x)
         | ExprKind::QuadOverLin(x, _) => Some(x),
@@ -80,7 +80,7 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
         | ExprKind::Norm1(a)
         | ExprKind::Norm2(a)
         | ExprKind::NormInf(a)
-        | ExprKind::MatrixNorm(a, _)
+        | ExprKind::InducedNorm(a, _)
         | ExprKind::Abs(a)
         | ExprKind::Pos(a)
         | ExprKind::NegPart(a)

@@ -9,7 +9,7 @@ SPDX-License-Identifier: Apache-2.0
 //! and require DCP composition rules to be applied correctly.
 
 use crate::atoms::broadcast::broadcast_elementwise_exprs;
-use crate::expr::{Expr, ExprKind};
+use crate::expr::{Expr, ExprKind, InducedNorm};
 
 // Norms (all convex)
 
@@ -91,10 +91,12 @@ pub fn norm(x: &Expr, p: f64) -> Expr {
         .filter(|s| s.is_matrix() && s.rows() > 0 && s.cols() > 1);
     match (p, matrix) {
         (1.0, Some(s)) if s.rows() == 1 => norm_inf(x),
-        (1.0, Some(_)) => Expr::new(ExprKind::MatrixNorm(x.clone(), 0)),
+        (1.0, Some(_)) => Expr::new(ExprKind::InducedNorm(x.clone(), InducedNorm::One)),
         (1.0, None) => norm1(x),
         (f64::INFINITY, Some(s)) if s.rows() == 1 => norm1(x),
-        (f64::INFINITY, Some(_)) => Expr::new(ExprKind::MatrixNorm(x.clone(), 1)),
+        (f64::INFINITY, Some(_)) => {
+            Expr::new(ExprKind::InducedNorm(x.clone(), InducedNorm::Infinity))
+        }
         (f64::INFINITY, None) => norm_inf(x),
         _ => panic!("unsupported norm order {p}, expected 1, 2 or positive infinity"),
     }
@@ -269,7 +271,7 @@ pub fn sqrt(x: &Expr) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atoms::promote;
+    use crate::atoms::{promote, transpose};
     use crate::dcp::Curvature;
     use crate::expr::{Shape, constant, variable};
     use crate::sparse::dense_to_csc;
@@ -300,10 +302,13 @@ mod tests {
         let t = variable(());
         let entries = vec![1.0, -4.0, -2.0, 5.0, 3.0, -6.0];
         let x = &t * constant(DMatrix::from_vec(2, 3, entries));
+        let xt = transpose(&x);
         // Absolute column sums are 5, 7, 9. Absolute row sums are 6, 15.
         for (expr, expected) in [
             (norm(&x, 1.0), 9.0),
             (norm(&x, f64::INFINITY), 15.0),
+            (norm(&xt, 1.0), 15.0),
+            (norm(&xt, f64::INFINITY), 9.0),
             (norm1(&x), 21.0),
             (norm_inf(&x), 6.0),
             (norm_fro(&x), 91.0_f64.sqrt()),

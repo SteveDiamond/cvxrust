@@ -60,6 +60,15 @@ struct Node {
     kind: ExprKind,
 }
 
+/// Supported induced matrix norms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InducedNorm {
+    /// Maximum absolute column sum.
+    One,
+    /// Maximum absolute row sum.
+    Infinity,
+}
+
 #[derive(Debug)]
 pub(crate) enum ExprKind {
     // Leaf nodes
@@ -103,8 +112,8 @@ pub(crate) enum ExprKind {
     Norm2(Expr),
     /// Largest absolute entry.
     NormInf(Expr),
-    /// Maximum sum of absolute entries along the given matrix axis.
-    MatrixNorm(Expr, usize),
+    /// Matrix norm induced by the corresponding vector norm.
+    InducedNorm(Expr, InducedNorm),
     /// Absolute value (elementwise).
     Abs(Expr),
     /// Positive part: `max(x, 0)` (elementwise).
@@ -201,7 +210,7 @@ impl Expr {
                 | ExprKind::Norm1(_)
                 | ExprKind::Norm2(_)
                 | ExprKind::NormInf(_)
-                | ExprKind::MatrixNorm(..)
+                | ExprKind::InducedNorm(..)
                 | ExprKind::QuadForm(_, _)
                 | ExprKind::SumSquares(_)
                 | ExprKind::QuadOverLin(_, _) => Shape::scalar(),

@@ -8,7 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 use super::Array;
 use super::affine::arr_to_dense;
 use super::broadcast::broadcast_arrays;
-use crate::expr::Shape;
+use crate::expr::{InducedNorm, Shape};
 
 fn stored_values(a: &Array) -> &[f64] {
     match a {
@@ -38,18 +38,20 @@ fn max_abs(values: impl IntoIterator<Item = f64>) -> f64 {
     largest
 }
 
-pub(super) fn eval_matrix_norm(a: &Array, axis: usize) -> f64 {
-    match a {
-        Array::Scalar(v) => v.abs(),
-        Array::Dense(m) if axis == 0 => {
+pub(super) fn eval_induced_norm(a: &Array, order: InducedNorm) -> f64 {
+    match (a, order) {
+        (Array::Scalar(v), _) => v.abs(),
+        (Array::Dense(m), InducedNorm::One) => {
             max_abs(m.column_iter().map(|col| col.iter().map(|x| x.abs()).sum()))
         }
-        Array::Dense(m) => max_abs(m.row_iter().map(|row| row.iter().map(|x| x.abs()).sum())),
-        Array::Sparse(m) if axis == 0 => max_abs(
+        (Array::Dense(m), InducedNorm::Infinity) => {
+            max_abs(m.row_iter().map(|row| row.iter().map(|x| x.abs()).sum()))
+        }
+        (Array::Sparse(m), InducedNorm::One) => max_abs(
             m.col_iter()
                 .map(|col| col.values().iter().map(|x| x.abs()).sum()),
         ),
-        Array::Sparse(m) => {
+        (Array::Sparse(m), InducedNorm::Infinity) => {
             // A CSC matrix may have many more rows than stored entries.
             let mut rows = std::collections::HashMap::new();
             for (row, _, value) in m.triplet_iter() {

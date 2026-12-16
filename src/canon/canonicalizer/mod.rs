@@ -19,7 +19,7 @@ use super::lin_expr::{LinExpr, QuadExpr};
 use crate::atoms::broadcast::broadcast_exprs;
 use crate::atoms::{abs, sum_axis};
 use crate::expr::eval::{ConstantEvaluation, evaluate_for_canonicalization};
-use crate::expr::{Expr, ExprId, ExprKind, Shape};
+use crate::expr::{Expr, ExprId, ExprKind, InducedNorm, Shape};
 use crate::sparse::{csc_repeat_rows, csc_to_dense, dense_to_csc};
 
 mod affine;
@@ -265,7 +265,13 @@ impl<'a> CanonContext<'a> {
             ExprKind::Norm1(x) => self.canonicalize_norm1(x),
             ExprKind::Norm2(x) => self.canonicalize_norm2(x),
             ExprKind::NormInf(x) => self.canonicalize_norm_inf(x),
-            ExprKind::MatrixNorm(x, axis) => self.canonicalize_norm_inf(&sum_axis(&abs(x), *axis)),
+            ExprKind::InducedNorm(x, order) => {
+                let axis = match order {
+                    InducedNorm::One => 0,
+                    InducedNorm::Infinity => 1,
+                };
+                self.canonicalize_norm_inf(&sum_axis(&abs(x), axis))
+            }
             ExprKind::Abs(x) => self.canonicalize_abs(x),
             ExprKind::Pos(x) => self.canonicalize_pos(x),
             ExprKind::NegPart(x) => self.canonicalize_neg_part(x),

@@ -127,7 +127,7 @@ impl Expr {
             ExprKind::Norm1(_)
             | ExprKind::Norm2(_)
             | ExprKind::NormInf(_)
-            | ExprKind::MatrixNorm(..) => Sign::Nonnegative,
+            | ExprKind::InducedNorm(..) => Sign::Nonnegative,
             ExprKind::Abs(_) => Sign::Nonnegative,
             ExprKind::Pos(_) => Sign::Nonnegative,
             ExprKind::NegPart(_) => Sign::Nonnegative,
