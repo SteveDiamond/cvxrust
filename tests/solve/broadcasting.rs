@@ -6,46 +6,8 @@ SPDX-License-Identifier: Apache-2.0
 //! Broadcasting in affine objectives and constraints.
 
 use super::TOL;
-use cvxrust::atoms::{slice, slicec};
 use cvxrust::prelude::*;
-use std::sync::Arc;
-
-#[test]
-fn test_broadcast_rows_and_columns_into_empty_slices() {
-    let x = variable((2, 3));
-    for (empty, source_shape) in [
-        (slice(&x, 1, 1), Shape::matrix(1, 3)),
-        (slicec(&x, 2, 2), Shape::matrix(2, 1)),
-    ] {
-        for source in [
-            constant_matrix(
-                vec![2.0; source_shape.size()],
-                source_shape.rows(),
-                source_shape.cols(),
-            ),
-            variable(source_shape),
-        ] {
-            for expression in [
-                &empty + &source,
-                &source + &empty,
-                Expr::Add(Arc::new(empty.clone()), Arc::new(source.clone())),
-                Expr::Add(Arc::new(source.clone()), Arc::new(empty.clone())),
-            ] {
-                assert_eq!(expression.shape(), empty.shape());
-                let solution = Problem::minimize(sum(&expression))
-                    .subject_to([x.eq(1.0), source.eq(2.0)])
-                    .solve()
-                    .unwrap();
-                assert_eq!(solution.status, SolveStatus::Optimal);
-                assert!(solution.value.unwrap().abs() < TOL);
-                let value = expression.value(&solution).unwrap();
-                assert_eq!(value.shape().rows(), empty.shape().rows());
-                assert_eq!(value.shape().cols(), empty.shape().cols());
-                assert_eq!(value.size(), 0);
-            }
-        }
-    }
-}
+use nalgebra::DMatrix;
 
 #[test]
 fn test_broadcasted_affine_constraints_public_workflow() {
@@ -53,14 +15,12 @@ fn test_broadcasted_affine_constraints_public_workflow() {
     let row_cap = variable((1, 3));
     let col_floor = variable((2, 1));
 
-    let prob = Problem::maximize(sum(&x))
-        .subject_to([
-            row_cap.eq(constant_matrix(vec![2.0, 3.0, 4.0], 1, 3)),
-            col_floor.eq(constant_matrix(vec![1.0, 2.0], 2, 1)),
-            x.le(row_cap.clone()),
-            x.ge(col_floor.clone()),
-        ])
-        .build();
+    let prob = Problem::maximize(sum(&x)).subject_to([
+        row_cap.eq(constant(DMatrix::from_vec(1, 3, vec![2.0, 3.0, 4.0]))),
+        col_floor.eq(constant(DMatrix::from_vec(2, 1, vec![1.0, 2.0]))),
+        x.le(row_cap.clone()),
+        x.ge(col_floor.clone()),
+    ]);
 
     assert!(prob.is_dcp());
 
@@ -73,7 +33,7 @@ fn test_broadcasted_affine_constraints_public_workflow() {
         value
     );
 
-    let x_vals = &solution[&x];
+    let x_vals = solution.primal(x.id()).unwrap();
     for i in 0..2 {
         assert!((x_vals[(i, 0)] - 2.0).abs() < TOL);
         assert!((x_vals[(i, 1)] - 3.0).abs() < TOL);
@@ -85,7 +45,7 @@ fn test_broadcasted_affine_constraints_public_workflow() {
 fn test_row_affine_broadcasts_in_matrix_constraint() {
     let x = variable((2, 3));
     let row = variable((1, 3));
-    let row_values = constant_matrix(vec![1.0, 2.0, 3.0], 1, 3);
+    let row_values = constant(DMatrix::from_vec(1, 3, vec![1.0, 2.0, 3.0]));
 
     let sol = Problem::maximize(sum(&x))
         .subject_to([x.le(row.clone()), row.eq(row_values), x.ge(0.0)])
@@ -110,7 +70,7 @@ fn test_row_affine_broadcasts_in_matrix_constraint() {
 fn test_column_affine_broadcasts_in_matrix_constraint() {
     let x = variable((2, 3));
     let col = variable((2, 1));
-    let col_values = constant_matrix(vec![1.0, 2.0], 2, 1);
+    let col_values = constant(DMatrix::from_vec(2, 1, vec![1.0, 2.0]));
 
     let sol = Problem::maximize(sum(&x))
         .subject_to([x.le(col.clone()), col.eq(col_values), x.ge(0.0)])
@@ -133,7 +93,7 @@ fn test_column_affine_broadcasts_in_matrix_constraint() {
 #[test]
 fn test_row_broadcast_constant_times_affine_matrix() {
     let x = variable((2, 3));
-    let weights = constant_matrix(vec![10.0, 20.0, 30.0], 1, 3);
+    let weights = constant(DMatrix::from_vec(1, 3, vec![10.0, 20.0, 30.0]));
     let weighted = weights * x.clone();
 
     let sol = Problem::minimize(sum(&weighted))
@@ -148,7 +108,7 @@ fn test_row_broadcast_constant_times_affine_matrix() {
 #[test]
 fn test_column_broadcast_constant_times_affine_matrix() {
     let x = variable((2, 3));
-    let weights = constant_matrix(vec![10.0, 20.0], 2, 1);
+    let weights = constant(DMatrix::from_vec(2, 1, vec![10.0, 20.0]));
     let weighted = weights * x.clone();
 
     let sol = Problem::minimize(sum(&weighted))

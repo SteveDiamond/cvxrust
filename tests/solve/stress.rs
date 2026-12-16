@@ -18,7 +18,7 @@ const STRESS_TOL: f64 = 1e-3; // Slightly looser tolerance for complex problems
 fn test_quad_form_non_diagonal() {
     // P = [[2, 1], [1, 2]] is PSD (eigenvalues 1 and 3)
     let p_mat = DMatrix::from_vec(2, 2, vec![2.0, 1.0, 1.0, 2.0]);
-    let p = constant_dmatrix(p_mat);
+    let p = constant(p_mat);
     let x = variable(2);
 
     // minimize x^T P x s.t. x_1 + x_2 = 1
@@ -29,9 +29,7 @@ fn test_quad_form_non_diagonal() {
     //        = 2*x_1^2 - 2*x_1 + 2
     // Stationarity: 4*x_1 - 2 = 0 => x_1 = 0.5, x_2 = 0.5
     // value = 2(0.25) + 2(0.5)(0.5) + 2(0.25) = 0.5 + 0.5 + 0.5 = 1.5
-    let prob = Problem::minimize(quad_form(&x, &p))
-        .subject_to([sum(&x).eq(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(quad_form(&x, &p)).subject_to([sum(&x).eq(constant(1.0))]);
 
     assert!(prob.is_dcp(), "quad_form with PSD should be DCP");
     let solution = prob.solve().expect("should solve");
@@ -54,7 +52,7 @@ fn test_quad_form_non_diagonal() {
 fn test_quad_form_3x3() {
     // P = diag(1, 2, 3)
     let p_mat = DMatrix::from_vec(3, 3, vec![1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0]);
-    let p = constant_dmatrix(p_mat);
+    let p = constant(p_mat);
     let x = variable(3);
 
     // minimize x^T P x = x_1^2 + 2*x_2^2 + 3*x_3^2 s.t. sum(x) = 1
@@ -64,9 +62,7 @@ fn test_quad_form_3x3() {
     // x_1 = 6/11, x_2 = 3/11, x_3 = 2/11
     // value = (6/11)^2 + 2*(3/11)^2 + 3*(2/11)^2
     //       = 36/121 + 18/121 + 12/121 = 66/121 = 6/11
-    let prob = Problem::minimize(quad_form(&x, &p))
-        .subject_to([sum(&x).eq(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(quad_form(&x, &p)).subject_to([sum(&x).eq(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -91,8 +87,8 @@ fn test_nested_matmul() {
     // A B is 2 x 2, (A B) x is 2 x 1
     let a_mat = DMatrix::from_vec(2, 3, vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
     let b_mat = DMatrix::from_vec(3, 2, vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
-    let a = constant_dmatrix(a_mat.clone());
-    let b = constant_dmatrix(b_mat.clone());
+    let a = constant(a_mat.clone());
+    let b = constant(b_mat.clone());
     let x = variable(2);
 
     // y = A (B x)
@@ -100,9 +96,7 @@ fn test_nested_matmul() {
     let y = matmul(&a, &bx);
 
     // minimize sum(y) s.t. x >= 1
-    let prob = Problem::minimize(sum(&y))
-        .subject_to([x.ge(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(sum(&y)).subject_to([x.ge(constant(1.0))]);
 
     assert!(prob.is_dcp(), "nested matmul should be DCP");
     let solution = prob.solve().expect("should solve");
@@ -142,7 +136,7 @@ fn test_matmul_nonsquare() {
             7.0, 8.0, // col 3
         ],
     );
-    let a = constant_dmatrix(a_mat);
+    let a = constant(a_mat);
     let x = variable(4);
 
     // minimize sum(A x) s.t. x >= 0, sum(x) = 1
@@ -151,8 +145,7 @@ fn test_matmul_nonsquare() {
     // To minimize with sum(x)=1, x>=0: put all weight on x_1
     // optimal: x = [1, 0, 0, 0], value = 3
     let prob = Problem::minimize(sum(&matmul(&a, &x)))
-        .subject_to([x.ge(constant(0.0)), sum(&x).eq(constant(1.0))])
-        .build();
+        .subject_to([x.ge(constant(0.0)), sum(&x).eq(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -180,16 +173,14 @@ fn test_right_matmul_row_vector() {
             4.0, 5.0, 6.0, // col 1
         ],
     );
-    let a = constant_dmatrix(a_mat);
+    let a = constant(a_mat);
     let x = variable((1, 3)); // 1 x 3 row vector
 
     // minimize sum(x A) s.t. x >= 1
     // x A = [x_1 + 2*x_2 + 3*x_3, 4*x_1 + 5*x_2 + 6*x_3]
     // sum = 5*x_1 + 7*x_2 + 9*x_3
     // optimal: x = [1, 1, 1], value = 21
-    let prob = Problem::minimize(sum(&matmul(&x, &a)))
-        .subject_to([x.ge(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(sum(&matmul(&x, &a))).subject_to([x.ge(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -216,13 +207,11 @@ fn test_multi_variable_objective() {
 
     // minimize sum(x) + 2*sum(y) + 3*sum(z) s.t. all >= 1
     let obj = &sum(&x) + &(&constant(2.0) * &sum(&y)) + &(&constant(3.0) * &sum(&z));
-    let prob = Problem::minimize(obj)
-        .subject_to([
-            x.ge(constant(1.0)),
-            y.ge(constant(1.0)),
-            z.ge(constant(1.0)),
-        ])
-        .build();
+    let prob = Problem::minimize(obj).subject_to([
+        x.ge(constant(1.0)),
+        y.ge(constant(1.0)),
+        z.ge(constant(1.0)),
+    ]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -246,13 +235,11 @@ fn test_shared_variable() {
 
     // minimize ||x||_2 s.t. sum(x) >= 3, x >= 0, x <= 2
     // optimal: x = [1, 1, 1], ||x|| = sqrt(3)
-    let prob = Problem::minimize(norm2(&x))
-        .subject_to([
-            sum(&x).ge(constant(3.0)),
-            x.ge(constant(0.0)),
-            x.le(constant(2.0)),
-        ])
-        .build();
+    let prob = Problem::minimize(norm2(&x)).subject_to([
+        sum(&x).ge(constant(3.0)),
+        x.ge(constant(0.0)),
+        x.le(constant(2.0)),
+    ]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -275,13 +262,11 @@ fn test_variable_multiple_constraints() {
 
     // minimize sum(x) s.t. norm2(x) <= 2, sum(x) >= 1, x >= 0
     // This combines SOCP and LP constraints on same variable
-    let prob = Problem::minimize(sum(&x))
-        .subject_to([
-            norm2(&x).le(constant(2.0)),
-            sum(&x).ge(constant(1.0)),
-            x.ge(constant(0.0)),
-        ])
-        .build();
+    let prob = Problem::minimize(sum(&x)).subject_to([
+        norm2(&x).le(constant(2.0)),
+        sum(&x).ge(constant(1.0)),
+        x.ge(constant(0.0)),
+    ]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -306,8 +291,7 @@ fn test_vstack_objective() {
     // minimize ||vstack([x, y])||_2 s.t. sum(x) = 1, sum(y) = 1
     let stacked = vstack(vec![x.clone(), y.clone()]);
     let prob = Problem::minimize(norm2(&stacked))
-        .subject_to([sum(&x).eq(constant(1.0)), sum(&y).eq(constant(1.0))])
-        .build();
+        .subject_to([sum(&x).eq(constant(1.0)), sum(&y).eq(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -332,9 +316,7 @@ fn test_vstack_constraint() {
 
     // minimize sum(x) + sum(y) s.t. vstack([x, y]) >= 1
     let stacked = vstack(vec![x.clone(), y.clone()]);
-    let prob = Problem::minimize(&sum(&x) + &sum(&y))
-        .subject_to([stacked.ge(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(&sum(&x) + &sum(&y)).subject_to([stacked.ge(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -360,9 +342,7 @@ fn test_small_coefficients() {
     let small = constant(1e-6);
 
     // minimize 1e-6 * sum(x) s.t. x >= 1
-    let prob = Problem::minimize(&small * &sum(&x))
-        .subject_to([x.ge(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(&small * &sum(&x)).subject_to([x.ge(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -385,9 +365,7 @@ fn test_large_coefficients() {
     let large = constant(1e6);
 
     // minimize 1e6 * sum(x) s.t. x >= 1
-    let prob = Problem::minimize(&large * &sum(&x))
-        .subject_to([x.ge(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(&large * &sum(&x)).subject_to([x.ge(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -410,9 +388,9 @@ fn test_near_degenerate() -> Result<()> {
 
     // The coordinate equality fixes x = [0.5, 0.5], consistent with sum(x) = 1.
     let c1 = sum(&x).eq(constant(1.0));
-    let c2 = (&x + &constant_vec(vec![0.0, 0.0001])).eq(constant_vec(vec![0.5, 0.5001]));
+    let c2 = (&x + &constant(vec![0.0, 0.0001])).eq(constant(vec![0.5, 0.5001]));
 
-    let prob = Problem::minimize(sum(&x)).subject_to([c1, c2]).build();
+    let prob = Problem::minimize(sum(&x)).subject_to([c1, c2]);
 
     let solution = prob.solve()?;
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -434,8 +412,8 @@ fn test_mixed_eq_ineq() {
     // x[0] + x[1] = 2  (equality)
     // x[2] + x[3] >= 1 (inequality)
     // x >= 0
-    let _x01 = &constant_vec(vec![1.0, 1.0, 0.0, 0.0]);
-    let _x23 = &constant_vec(vec![0.0, 0.0, 1.0, 1.0]);
+    let _x01 = &constant(vec![1.0, 1.0, 0.0, 0.0]);
+    let _x23 = &constant(vec![0.0, 0.0, 1.0, 1.0]);
 
     // dot(x01, x) = x[0] + x[1]
     // dot(x23, x) = x[2] + x[3]
@@ -443,13 +421,11 @@ fn test_mixed_eq_ineq() {
     let c01 = DMatrix::from_vec(1, 4, vec![1.0, 1.0, 0.0, 0.0]);
     let c23 = DMatrix::from_vec(1, 4, vec![0.0, 0.0, 1.0, 1.0]);
 
-    let prob = Problem::minimize(sum(&x))
-        .subject_to([
-            matmul(&constant_dmatrix(c01), &x).eq(constant(2.0)),
-            matmul(&constant_dmatrix(c23), &x).ge(constant(1.0)),
-            x.ge(constant(0.0)),
-        ])
-        .build();
+    let prob = Problem::minimize(sum(&x)).subject_to([
+        matmul(&constant(c01), &x).eq(constant(2.0)),
+        matmul(&constant(c23), &x).ge(constant(1.0)),
+        x.ge(constant(0.0)),
+    ]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -477,14 +453,12 @@ fn test_multiple_socp() {
     // ||y||_2 <= 1
     // sum(x) >= 0.5
     // sum(y) >= 0.5
-    let prob = Problem::minimize(&sum(&x) + &sum(&y))
-        .subject_to([
-            norm2(&x).le(constant(1.0)),
-            norm2(&y).le(constant(1.0)),
-            sum(&x).ge(constant(0.5)),
-            sum(&y).ge(constant(0.5)),
-        ])
-        .build();
+    let prob = Problem::minimize(&sum(&x) + &sum(&y)).subject_to([
+        norm2(&x).le(constant(1.0)),
+        norm2(&y).le(constant(1.0)),
+        sum(&x).ge(constant(0.5)),
+        sum(&y).ge(constant(0.5)),
+    ]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -510,9 +484,7 @@ fn test_regression_sparse_constant_constraint() {
     let sparse: CscMatrix<f64> = CscMatrix::from(&coo);
 
     let x = variable(3);
-    let prob = Problem::minimize(sum(&x))
-        .subject_to([x.ge(constant_sparse(sparse))])
-        .build();
+    let prob = Problem::minimize(sum(&x)).subject_to([x.ge(constant(sparse))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -540,15 +512,13 @@ fn test_regression_sparse_matmul() {
     coo.push(2, 2, 4.0);
     let sparse: CscMatrix<f64> = CscMatrix::from(&coo);
 
-    let a = constant_sparse(sparse);
+    let a = constant(sparse);
     let x = variable(3);
 
     // minimize sum(A x) s.t. x >= 1
     // A x = [2*x_1, 3*x_2, 4*x_3]
     // sum = 2 + 3 + 4 = 9
-    let prob = Problem::minimize(sum(&matmul(&a, &x)))
-        .subject_to([x.ge(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(sum(&matmul(&a, &x))).subject_to([x.ge(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -569,9 +539,7 @@ fn test_regression_sparse_matmul() {
 #[test]
 fn test_scale_200_lp() {
     let x = variable(200);
-    let prob = Problem::minimize(sum(&x))
-        .subject_to([x.ge(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(sum(&x)).subject_to([x.ge(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve 200-var LP");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -589,9 +557,8 @@ fn test_scale_100_mixed() {
     let x = variable(100);
 
     // minimize ||x||_2 s.t. sum(x) = 100, x >= 0
-    let prob = Problem::minimize(norm2(&x))
-        .subject_to([sum(&x).eq(constant(100.0)), x.ge(constant(0.0))])
-        .build();
+    let prob =
+        Problem::minimize(norm2(&x)).subject_to([sum(&x).eq(constant(100.0)), x.ge(constant(0.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -613,9 +580,7 @@ fn test_scale_50_qp() {
     let x = variable(50);
 
     // minimize ||x||^2 s.t. sum(x) = 50
-    let prob = Problem::minimize(sum_squares(&x))
-        .subject_to([sum(&x).eq(constant(50.0))])
-        .build();
+    let prob = Problem::minimize(sum_squares(&x)).subject_to([sum(&x).eq(constant(50.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -648,9 +613,7 @@ fn test_deep_nesting() {
     // e4 = 2*(x+1) - 1 + 0.5 = 2x + 2 - 0.5 = 2x + 1.5
     // sum(e4) = 2*sum(x) + 4.5
     // optimal: x = [0,0,0], value = 4.5
-    let prob = Problem::minimize(sum(&e4))
-        .subject_to([x.ge(constant(0.0))])
-        .build();
+    let prob = Problem::minimize(sum(&e4)).subject_to([x.ge(constant(0.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -674,9 +637,7 @@ fn test_expression_reuse() {
     // minimize y + y (same expression twice) s.t. x >= 1
     // = 2 * sum(x)
     // optimal: x = [1,1,1], value = 6
-    let prob = Problem::minimize(&y + &y)
-        .subject_to([x.ge(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(&y + &y).subject_to([x.ge(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -696,9 +657,7 @@ fn test_expression_reuse() {
 fn test_scale_100_variables_lp() {
     let x = variable(100);
     // minimize sum(x) s.t. x >= 1
-    let prob = Problem::minimize(sum(&x))
-        .subject_to([x.ge(constant(1.0))])
-        .build();
+    let prob = Problem::minimize(sum(&x)).subject_to([x.ge(constant(1.0))]);
 
     let solution = prob.solve().expect("should solve 100-var LP");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -719,9 +678,7 @@ fn test_scale_50_variables_socp() {
     let x = variable(50);
     // minimize ||x||_2 s.t. sum(x) = 50
     // optimal: x = [1, 1, ..., 1], ||x||_2 = sqrt(50)
-    let prob = Problem::minimize(norm2(&x))
-        .subject_to([sum(&x).eq(constant(50.0))])
-        .build();
+    let prob = Problem::minimize(norm2(&x)).subject_to([sum(&x).eq(constant(50.0))]);
 
     let solution = prob.solve().expect("should solve 50-var SOCP");
     assert_eq!(solution.status, SolveStatus::Optimal);
@@ -744,9 +701,7 @@ fn test_scale_30_variables_qp() {
     let x = variable(30);
     // minimize ||x||_2^2 s.t. sum(x) = 30
     // optimal: x = [1, 1, ..., 1], ||x||^2 = 30
-    let prob = Problem::minimize(sum_squares(&x))
-        .subject_to([sum(&x).eq(constant(30.0))])
-        .build();
+    let prob = Problem::minimize(sum_squares(&x)).subject_to([sum(&x).eq(constant(30.0))]);
 
     let solution = prob.solve().expect("should solve 30-var QP");
     assert_eq!(solution.status, SolveStatus::Optimal);
