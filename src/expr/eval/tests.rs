@@ -1002,7 +1002,7 @@ fn test_eval_matrix_rectangular_select() {
 }
 
 #[test]
-fn test_eval_matrix_column_slice_alias() {
+fn test_eval_matrix_column_slice() {
     let x = constant(DMatrix::from_row_slice(
         3,
         4,

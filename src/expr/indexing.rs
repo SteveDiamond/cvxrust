@@ -21,7 +21,7 @@ pub enum AxisIndex {
 /// Specification for indexing operations.
 ///
 /// Provide one selector per axis. A single range can also select rows of a
-/// column matrix. Use [`IndexSpec::all`] to preserve every axis.
+/// column matrix.
 #[derive(Debug, Clone)]
 pub struct IndexSpec {
     /// Ranges for each dimension: (start, stop, step).
