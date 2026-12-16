@@ -15,6 +15,7 @@ SPDX-License-Identifier: Apache-2.0
 //! ```
 
 use cvxrust::prelude::*;
+use nalgebra::DMatrix;
 
 pub struct Portfolio {
     pub target_return: f64,
@@ -26,23 +27,24 @@ pub struct Portfolio {
 
 fn optimize(target_return: f64) -> Result<Portfolio> {
     // 4 assets with different risk/return profiles
-    let mu = constant_vec(vec![0.12, 0.10, 0.07, 0.05]);
+    let mu = constant(vec![0.12, 0.10, 0.07, 0.05]);
 
     // Covariance matrix (risk)
     #[rustfmt::skip]
-    let sigma = constant_matrix(vec![
+    let sigma = constant(DMatrix::from_vec(4, 4, vec![
         0.04,  0.01,  0.00, -0.01,
         0.01,  0.03,  0.00,  0.00,
         0.00,  0.00,  0.02,  0.00,
         -0.01,  0.00,  0.00,  0.01,
-    ], 4, 4);
+    ]));
 
     let x = variable(4);
     let risk = quad_form(&x, &sigma);
     let expected_return = dot(&mu, &x);
+    let return_constraint = constraint!(expected_return >= target_return);
     let solution = Problem::minimize(risk)
         .subject_to([
-            constraint!(expected_return >= target_return),
+            return_constraint.clone(),
             constraint!((sum(&x)) == 1.0),
             constraint!(x >= 0.0),
         ])
@@ -53,9 +55,7 @@ fn optimize(target_return: f64) -> Result<Portfolio> {
     assert!(variance.is_finite() && variance > 0.0);
     let expected_return = expected_return.value(&solution)?.as_scalar()?;
     assert!(expected_return.is_finite());
-    let return_dual = solution
-        .constraint_dual(0)
-        .expect("missing return constraint dual");
+    let return_dual = return_constraint.dual_value(&solution)?.as_scalar()?;
 
     Ok(Portfolio {
         target_return,

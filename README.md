@@ -19,11 +19,12 @@ cvxrust provides a domain-specific language for specifying convex optimization p
 
 ## Installation
 
-Add to your `Cargo.toml`:
+For `cvxrust = "0.1"`, see the [published API](https://docs.rs/cvxrust/0.1.0/cvxrust/).
+The examples below use a local checkout of the development version.
 
 ```toml
 [dependencies]
-cvxrust = "0.1"
+cvxrust = { path = "../cvxrust" }
 ```
 
 ## Quick Start
@@ -55,7 +56,7 @@ fn main() -> Result<()> {
 # Build the library
 cargo build
 
-# Run all tests (159 tests)
+# Run all tests
 cargo test
 
 # Run a specific test
@@ -94,17 +95,17 @@ cargo doc --open
 - Aggregation: `sum`, `sum_axis`, `cumsum`, `cumsum_axis`
 - Structural: `reshape`, `flatten`, `vstack`, `hstack`, `transpose`, `diag`
 - Linear algebra: `matmul`, `dot`, `trace`
-- Indexing: `index`, `slice`
+- Indexing: `index`, `slice`, `index_col`, `slice_cols`, `select`
 
 ### Convex Atoms
-- Norms: `norm1`, `norm2`, `norm_inf`, `norm`
+- Norms: `norm1`, `norm2`, `norm_inf`, `norm_fro`, `norm`
 - Element-wise: `abs`, `pos`, `neg_part`, `exp`
-- Aggregation: `maximum`, `max2`
+- Aggregation: `maximum`
 - Quadratic: `quad_form` (PSD), `sum_squares`, `quad_over_lin`
 - Powers: `power` (`p > 1` or `p < 0`)
 
 ### Concave Atoms
-- Aggregation: `minimum`, `min2`
+- Aggregation: `minimum`
 - Quadratic: `quad_form` (NSD)
 - Logarithmic: `log`, `entropy`
 - Powers: `power` (`0 < p < 1`), `sqrt`
@@ -122,7 +123,7 @@ let X = variable((3, 4));
 let t = variable(());
 
 // Named variable with bounds
-let x = VariableBuilder::vector(5)
+let x = VariableBuilder::new(5)
     .name("x")
     .nonneg()  // x >= 0
     .build();
@@ -172,8 +173,7 @@ let x_val = x.value(&solution)?;
 let t_val = t.value(&solution)?.as_scalar()?;
 
 // Access dual variables (shadow prices)
-let duals = solution.duals();
-let dual_0 = solution.constraint_dual(0);  // Dual for first constraint
+let dual_0 = problem.constraints()[0].dual_value(&solution)?;
 ```
 
 ## Examples
@@ -197,19 +197,20 @@ let solution = Problem::minimize(loss + lambda * reg).solve()?;
 ```rust
 let w = variable(n);
 let risk = quad_form(&w, &sigma);  // w^T Sigma w
+let required_return = dot(&mu, &w).ge(target_return);
 
 let solution = Problem::minimize(risk)
     .subject_to([
-        constraint!((dot(&mu, &w)) >= target_return),
+        required_return.clone(),
         constraint!((sum(&w)) == 1.0),
         constraint!(w >= 0.0),
     ])
     .solve()?;
 
 // Access dual variable for return constraint (shadow price)
-if let Some(dual) = solution.constraint_dual(0) {
-    println!("Marginal cost of increasing return: {}", dual);
-}
+assert_eq!(solution.status, SolveStatus::Optimal);
+let dual = required_return.dual_value(&solution)?.as_scalar()?;
+println!("Marginal cost of increasing return: {}", dual);
 ```
 
 ### Logistic Regression

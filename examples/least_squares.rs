@@ -17,16 +17,16 @@ pub const OBSERVATIONS: [f64; 5] = [3.1, 5.2, 6.8, 9.1, 10.9];
 
 pub fn fit(observations: [f64; 5], nonnegative: bool) -> Result<(Array, Array)> {
     // Each row of A is [1, x_i] for the line y = w_0 + w_1*x.
-    let x = constant_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
+    let x = constant(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
     let a = hstack(vec![ones(5), x]);
-    let b = constant_vec(observations.to_vec());
+    let b = constant(observations.as_slice());
 
     let w = variable(2);
     let fitted = matmul(&a, &w);
     let residual = &fitted - &b;
     let mut problem = Problem::minimize(sum_squares(&residual));
     if nonnegative {
-        problem = problem.constraint(constraint!(w >= 0.0));
+        problem = problem.subject_to([constraint!(w >= 0.0)]);
     }
 
     let solution = problem.solve()?;
