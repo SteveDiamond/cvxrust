@@ -16,12 +16,12 @@ pub mod nonlinear;
 
 // Re-export affine operations
 pub use affine::{
-    cumsum, cumsum_axis, diag, dot, flatten, hstack, index, indexc, matmul, promote, reshape,
-    select, slice, slicec, sum, sum_axis, trace, transpose, vstack,
+    cumsum, cumsum_axis, diag, dot, flatten, hstack, index, index_col, matmul, promote, reshape,
+    select, slice, slice_cols, sum, sum_axis, trace, transpose, vstack,
 };
 
 // Re-export nonlinear atoms
 pub use nonlinear::{
-    abs, entropy, exp, log, max2, maximum, min2, minimum, neg_part, norm, norm_inf, norm1, norm2,
-    pos, power, quad_form, quad_over_lin, sqrt, sum_squares, try_norm,
+    abs, entropy, exp, log, maximum, minimum, neg_part, norm, norm_fro, norm_inf, norm1, norm2,
+    pos, power, quad_form, quad_over_lin, sqrt, sum_squares,
 };

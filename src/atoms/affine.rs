@@ -5,13 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 //! Affine atom constructors for reductions, indexing, and matrix operations.
 
-use std::sync::Arc;
-
-use crate::expr::{AxisIndex, Expr, IndexSpec, Shape};
+use crate::expr::{AxisIndex, Expr, ExprKind, IndexSpec, Shape};
 
 /// Sum of all elements. The sum of an empty expression is zero.
 pub fn sum(expr: &Expr) -> Expr {
-    Expr::Sum(Arc::new(expr.clone()), None)
+    Expr::new(ExprKind::Sum(expr.clone(), None))
 }
 
 /// Sum along a specific axis. Empty sums are zero.
@@ -23,7 +21,7 @@ pub fn sum_axis(expr: &Expr, axis: usize) -> Expr {
         axis,
         shape
     );
-    Expr::Sum(Arc::new(expr.clone()), Some(axis))
+    Expr::new(ExprKind::Sum(expr.clone(), Some(axis)))
 }
 
 /// Promote a scalar-like expression to a target shape.
@@ -40,7 +38,7 @@ pub fn promote(expr: &Expr, shape: impl Into<Shape>) -> Expr {
         "only scalar expressions can be promoted"
     );
 
-    Expr::Promote(Arc::new(expr.clone()), target_shape)
+    Expr::new(ExprKind::Promote(expr.clone(), target_shape))
 }
 
 /// Reshape an expression to a new shape.
@@ -53,23 +51,23 @@ pub fn reshape(expr: &Expr, shape: impl Into<Shape>) -> Expr {
         expr.shape().size(),
         shape
     );
-    Expr::Reshape(Arc::new(expr.clone()), shape)
+    Expr::new(ExprKind::Reshape(expr.clone(), shape))
 }
 
 /// Flatten an expression to a vector.
 pub fn flatten(expr: &Expr) -> Expr {
     let size = expr.shape().size();
-    Expr::Reshape(Arc::new(expr.clone()), Shape::vector(size))
+    Expr::new(ExprKind::Reshape(expr.clone(), Shape::vector(size)))
 }
 
 /// Transpose an expression.
 pub fn transpose(expr: &Expr) -> Expr {
-    Expr::Transpose(Arc::new(expr.clone()))
+    Expr::new(ExprKind::Transpose(expr.clone()))
 }
 
 /// Matrix trace.
 pub fn trace(expr: &Expr) -> Expr {
-    Expr::Trace(Arc::new(expr.clone()))
+    Expr::new(ExprKind::Trace(expr.clone()))
 }
 
 /// Vertical stack (row-wise concatenation).
@@ -84,7 +82,7 @@ pub fn vstack(exprs: Vec<Expr>) -> Expr {
             );
         }
     }
-    Expr::VStack(exprs.into_iter().map(Arc::new).collect())
+    Expr::new(ExprKind::VStack(exprs))
 }
 
 /// Horizontal stack (column-wise concatenation).
@@ -99,22 +97,22 @@ pub fn hstack(exprs: Vec<Expr>) -> Expr {
             );
         }
     }
-    Expr::HStack(exprs.into_iter().map(Arc::new).collect())
+    Expr::new(ExprKind::HStack(exprs))
 }
 
 /// Matrix-vector or matrix-matrix multiplication.
 pub fn matmul(a: &Expr, b: &Expr) -> Expr {
-    Expr::MatMul(Arc::new(a.clone()), Arc::new(b.clone()))
+    Expr::new(ExprKind::MatMul(a.clone(), b.clone()))
 }
 
 /// Dot product (inner product) of two vectors.
 pub fn dot(a: &Expr, b: &Expr) -> Expr {
     // dot(a, b) = sum(a * b) for element-wise product
     // or a^T b for vector dot product
-    Expr::MatMul(
-        Arc::new(Expr::Transpose(Arc::new(a.clone()))),
-        Arc::new(b.clone()),
-    )
+    Expr::new(ExprKind::MatMul(
+        Expr::new(ExprKind::Transpose(a.clone())),
+        b.clone(),
+    ))
 }
 
 /// Index into an expression.
@@ -128,12 +126,12 @@ pub fn slice(expr: &Expr, start: usize, stop: usize) -> Expr {
 }
 
 /// Index a matrix column.
-pub fn indexc(expr: &Expr, idx: usize) -> Expr {
+pub fn index_col(expr: &Expr, idx: usize) -> Expr {
     select(expr, AxisIndex::All, AxisIndex::Index(idx))
 }
 
 /// Slice a range of matrix columns. Equal endpoints produce an empty slice.
-pub fn slicec(expr: &Expr, start: usize, stop: usize) -> Expr {
+pub fn slice_cols(expr: &Expr, start: usize, stop: usize) -> Expr {
     select(expr, AxisIndex::All, AxisIndex::Slice(start, stop))
 }
 
@@ -163,7 +161,7 @@ pub fn select(expr: &Expr, rows: AxisIndex, cols: AxisIndex) -> Expr {
     } else {
         panic!("select only supports vector and matrix expressions");
     };
-    Expr::Index(Arc::new(expr.clone()), spec)
+    Expr::new(ExprKind::Index(expr.clone(), spec))
 }
 
 fn axis_index_to_range(
@@ -213,7 +211,7 @@ fn axis_index_drops_axis(selector: AxisIndex) -> bool {
 /// For matrices, accumulation proceeds independently down each column.
 /// Scalars are unchanged. Use [`cumsum_axis`] to choose a matrix axis.
 pub fn cumsum(expr: &Expr) -> Expr {
-    Expr::Cumsum(Arc::new(expr.clone()), None)
+    Expr::new(ExprKind::Cumsum(expr.clone(), None))
 }
 
 /// Cumulative sum along a specific axis, preserving the expression shape.
@@ -234,9 +232,9 @@ pub fn cumsum(expr: &Expr) -> Expr {
 ///
 /// let x = variable((2, 2));
 /// // Column-major data for [[1, 3], [2, 4]].
-/// let values = constant_matrix(vec![1.0, 2.0, 3.0, 4.0], 2, 2);
+/// let values = constant(nalgebra::DMatrix::from_vec(2, 2, vec![1.0, 2.0, 3.0, 4.0]));
 /// let solution = Problem::minimize(sum(&x))
-///     .constraint(x.eq(values))
+///     .subject_to([x.eq(values)])
 ///     .solve()?;
 ///
 /// assert_eq!(solution.status, SolveStatus::Optimal);
@@ -253,7 +251,7 @@ pub fn cumsum_axis(expr: &Expr, axis: usize) -> Expr {
         axis,
         shape
     );
-    Expr::Cumsum(Arc::new(expr.clone()), Some(axis))
+    Expr::new(ExprKind::Cumsum(expr.clone(), Some(axis)))
 }
 
 /// Diagonal matrix from vector, or diagonal of matrix.
@@ -261,13 +259,13 @@ pub fn cumsum_axis(expr: &Expr, axis: usize) -> Expr {
 /// - Vector input: Creates diagonal matrix with vector on diagonal
 /// - Matrix input: Extracts diagonal as vector
 pub fn diag(expr: &Expr) -> Expr {
-    Expr::Diag(Arc::new(expr.clone()))
+    Expr::new(ExprKind::Diag(expr.clone()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expr::{constant, constant_matrix, constant_vec, nonneg_variable, variable};
+    use crate::expr::{VariableBuilder, constant, variable};
 
     #[test]
     fn test_sum() {
@@ -293,7 +291,7 @@ mod tests {
     #[test]
     fn test_cumsum_shape_and_metadata() {
         for shape in [Shape::scalar(), Shape::vector(3), Shape::matrix(2, 3)] {
-            let x = nonneg_variable(shape.clone());
+            let x = VariableBuilder::new(shape.clone()).nonneg().build();
             let mut expressions = vec![cumsum(&x)];
             for axis in 0..shape.ndim().max(1) {
                 expressions.push(cumsum_axis(&x, axis));
@@ -327,7 +325,7 @@ mod tests {
 
     #[test]
     fn test_promote_shape_and_metadata() {
-        let x = nonneg_variable(());
+        let x = VariableBuilder::new(()).nonneg().build();
         let p = promote(&x, (2, 3));
 
         assert_eq!(p.shape(), Shape::matrix(2, 3));
@@ -338,8 +336,8 @@ mod tests {
 
     #[test]
     fn test_promote_accepts_scalar_like_shapes() {
-        let row_scalar = constant_vec(vec![2.0]);
-        let matrix_scalar = constant_matrix(vec![3.0], 1, 1);
+        let row_scalar = constant(vec![2.0]);
+        let matrix_scalar = constant(nalgebra::DMatrix::from_vec(1, 1, vec![3.0]));
 
         assert_eq!(promote(&row_scalar, (2, 2)).shape(), Shape::matrix(2, 2));
         assert_eq!(promote(&matrix_scalar, (2, 2)).shape(), Shape::matrix(2, 2));
@@ -406,8 +404,8 @@ mod tests {
             select(&x, AxisIndex::All, AxisIndex::Index(2)).shape(),
             Shape::vector(10)
         );
-        assert_eq!(indexc(&x, 2).shape(), Shape::vector(10));
-        assert_eq!(slicec(&x, 1, 3).shape(), Shape::matrix(10, 2));
+        assert_eq!(index_col(&x, 2).shape(), Shape::vector(10));
+        assert_eq!(slice_cols(&x, 1, 3).shape(), Shape::matrix(10, 2));
         assert_eq!(
             select(&x, AxisIndex::Index(1), AxisIndex::Index(2)).shape(),
             Shape::scalar()
