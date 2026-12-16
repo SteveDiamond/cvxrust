@@ -6,8 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 //! Evaluate expressions with [`Expr::value`] using a [`crate::Solution`] or a
 //! custom [`Evaluable`] context.
 
-use super::expression::{Array, Expr, ExprId};
-use super::shape::Shape;
+use super::{Array, Expr, ExprId, ExprKind, Shape};
 
 mod affine;
 mod broadcast;
@@ -34,7 +33,7 @@ use structural::{
 /// values without solving a problem. Store vectors as column matrices.
 pub trait Evaluable {
     /// Borrow the value of a variable, or return `None` if it is unavailable.
-    fn get_variable_value(&self, id: ExprId) -> Option<&Array>;
+    fn primal(&self, id: ExprId) -> Option<&Array>;
 }
 
 // A vector of length n and an n x 1 matrix have the same storage dimensions.
@@ -87,7 +86,7 @@ impl Expr {
     /// # fn main() -> Result<()> {
     /// let x = variable(2);
     /// let solution = Problem::minimize(sum(&x))
-    ///     .constraint(x.eq(constant_vec(vec![3.0, 4.0])))
+    ///     .subject_to([x.eq(constant(vec![3.0, 4.0]))])
     ///     .solve()?;
     ///
     /// assert_eq!(solution.status, SolveStatus::Optimal);
@@ -98,9 +97,12 @@ impl Expr {
     /// # }
     /// ```
     pub fn value<E: Evaluable>(&self, ctx: &E) -> crate::Result<Array> {
-        if let Expr::Variable(v) = self {
-            let value = ctx.get_variable_value(v.id).ok_or_else(|| {
-                let name = v.name.clone().unwrap_or_else(|| v.id.raw().to_string());
+        if let ExprKind::Variable(v) = self.kind() {
+            let value = ctx.primal(self.id()).ok_or_else(|| {
+                let name = v
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| self.id().raw().to_string());
                 crate::CvxError::InvalidProblem(format!("Missing value for variable {name}"))
             })?;
             check_shape(value, &v.shape)?;
@@ -114,63 +116,65 @@ impl Expr {
         &self,
         mut evaluate: impl FnMut(&Expr) -> crate::Result<Array>,
     ) -> crate::Result<Array> {
-        match self {
-            Expr::Variable(_) => evaluate(self),
-            Expr::Constant(c) => Ok(c.value.clone()),
+        match self.kind() {
+            ExprKind::Variable(_) => evaluate(self),
+            ExprKind::Constant(c) => Ok(c.value.clone()),
 
-            Expr::Add(a, b) => eval_binary(a, b, evaluate, eval_add),
-            Expr::Neg(a) => evaluate(a).map(eval_neg),
-            Expr::Mul(a, b) => eval_binary(a, b, evaluate, eval_mul),
-            Expr::Promote(a, shape) => evaluate(a).and_then(|v| eval_promote(v, shape)),
-            Expr::Sum(a, axis) => {
+            ExprKind::Add(a, b) => eval_binary(a, b, evaluate, eval_add),
+            ExprKind::Neg(a) => evaluate(a).map(eval_neg),
+            ExprKind::Mul(a, b) => eval_binary(a, b, evaluate, eval_mul),
+            ExprKind::Promote(a, shape) => evaluate(a).and_then(|v| eval_promote(v, shape)),
+            ExprKind::Sum(a, axis) => {
                 if axis.is_some() {
                     self.try_shape()?;
                 }
                 evaluate(a).and_then(|v| eval_sum(v, *axis))
             }
-            Expr::Reshape(a, shape) => evaluate(a).and_then(|v| eval_reshape(v, shape)),
-            Expr::Index(a, spec) => evaluate(a).and_then(|v| eval_index(v, &a.try_shape()?, spec)),
-            Expr::VStack(exprs) => {
-                let arrs: crate::Result<Vec<_>> = exprs.iter().map(|e| evaluate(e)).collect();
+            ExprKind::Reshape(a, shape) => evaluate(a).and_then(|v| eval_reshape(v, shape)),
+            ExprKind::Index(a, spec) => {
+                evaluate(a).and_then(|v| eval_index(v, &a.try_shape()?, spec))
+            }
+            ExprKind::VStack(exprs) => {
+                let arrs: crate::Result<Vec<_>> = exprs.iter().map(&mut evaluate).collect();
                 arrs.and_then(eval_vstack)
             }
-            Expr::HStack(exprs) => {
-                let arrs: crate::Result<Vec<_>> = exprs.iter().map(|e| evaluate(e)).collect();
+            ExprKind::HStack(exprs) => {
+                let arrs: crate::Result<Vec<_>> = exprs.iter().map(&mut evaluate).collect();
                 arrs.and_then(eval_hstack)
             }
-            Expr::Transpose(a) => evaluate(a).map(eval_transpose),
-            Expr::Trace(a) => evaluate(a).map(eval_trace),
-            Expr::MatMul(a, b) => eval_binary(a, b, evaluate, eval_matmul),
-            Expr::Norm1(a) => evaluate(a).map(|v| Array::Scalar(eval_norm1(&v))),
-            Expr::Norm2(a) => evaluate(a).map(|v| Array::Scalar(eval_norm2(&v))),
-            Expr::NormInf(a) => evaluate(a).map(|v| Array::Scalar(eval_norminf(&v))),
-            Expr::Abs(a) => evaluate(a).map(|v| eval_elementwise(v, f64::abs)),
-            Expr::Pos(a) => evaluate(a).map(|v| eval_elementwise(v, |x| x.max(0.0))),
-            Expr::NegPart(a) => evaluate(a).map(|v| eval_elementwise(v, |x| (-x).max(0.0))),
-            Expr::Maximum(exprs) => {
+            ExprKind::Transpose(a) => evaluate(a).map(eval_transpose),
+            ExprKind::Trace(a) => evaluate(a).map(eval_trace),
+            ExprKind::MatMul(a, b) => eval_binary(a, b, evaluate, eval_matmul),
+            ExprKind::Norm1(a) => evaluate(a).map(|v| Array::Scalar(eval_norm1(&v))),
+            ExprKind::Norm2(a) => evaluate(a).map(|v| Array::Scalar(eval_norm2(&v))),
+            ExprKind::NormInf(a) => evaluate(a).map(|v| Array::Scalar(eval_norminf(&v))),
+            ExprKind::Abs(a) => evaluate(a).map(|v| eval_elementwise(v, f64::abs)),
+            ExprKind::Pos(a) => evaluate(a).map(|v| eval_elementwise(v, |x| x.max(0.0))),
+            ExprKind::NegPart(a) => evaluate(a).map(|v| eval_elementwise(v, |x| (-x).max(0.0))),
+            ExprKind::Maximum(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs
                     .iter()
                     .map(|e| Ok((evaluate(e)?, e.try_shape()?)))
                     .collect();
                 arrs.and_then(eval_maximum)
             }
-            Expr::Minimum(exprs) => {
+            ExprKind::Minimum(exprs) => {
                 let arrs: crate::Result<Vec<_>> = exprs
                     .iter()
                     .map(|e| Ok((evaluate(e)?, e.try_shape()?)))
                     .collect();
                 arrs.and_then(eval_minimum)
             }
-            Expr::QuadForm(x, p) => eval_quad_form(evaluate(x)?, evaluate(p)?),
-            Expr::SumSquares(a) => evaluate(a).map(|v| Array::Scalar(eval_sum_squares(&v))),
-            Expr::QuadOverLin(x, y) => eval_quad_over_lin(evaluate(x)?, evaluate(y)?),
-            Expr::Exp(a) => evaluate(a).map(|v| eval_elementwise(v, f64::exp)),
-            Expr::Log(a) => evaluate(a).map(|v| eval_elementwise(v, f64::ln)),
-            Expr::Entropy(a) => evaluate(a)
+            ExprKind::QuadForm(x, p) => eval_quad_form(evaluate(x)?, evaluate(p)?),
+            ExprKind::SumSquares(a) => evaluate(a).map(|v| Array::Scalar(eval_sum_squares(&v))),
+            ExprKind::QuadOverLin(x, y) => eval_quad_over_lin(evaluate(x)?, evaluate(y)?),
+            ExprKind::Exp(a) => evaluate(a).map(|v| eval_elementwise(v, f64::exp)),
+            ExprKind::Log(a) => evaluate(a).map(|v| eval_elementwise(v, f64::ln)),
+            ExprKind::Entropy(a) => evaluate(a)
                 .map(|v| eval_elementwise(v, |x| if x <= 0.0 { 0.0 } else { -x * x.ln() })),
-            Expr::Power(a, p) => evaluate(a).map(|v| eval_elementwise(v, |x| x.powf(*p))),
-            Expr::Cumsum(a, axis) => evaluate(a).and_then(|v| eval_cumsum(v, *axis)),
-            Expr::Diag(a) => evaluate(a).and_then(|v| eval_diag(v, &a.try_shape()?)),
+            ExprKind::Power(a, p) => evaluate(a).map(|v| eval_elementwise(v, |x| x.powf(*p))),
+            ExprKind::Cumsum(a, axis) => evaluate(a).and_then(|v| eval_cumsum(v, *axis)),
+            ExprKind::Diag(a) => evaluate(a).and_then(|v| eval_diag(v, &a.try_shape()?)),
         }
     }
 }

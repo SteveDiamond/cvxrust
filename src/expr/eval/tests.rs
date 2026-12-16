@@ -4,25 +4,22 @@ SPDX-License-Identifier: Apache-2.0
 */
 
 use super::*;
-use crate::atoms::{index, indexc, select, slice, slicec};
-use crate::expr::{constant, variable};
 use crate::prelude::*;
 use nalgebra::DMatrix;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// Simple test context using a HashMap of variable values.
 struct TestCtx(HashMap<ExprId, Array>);
 
 impl Evaluable for TestCtx {
-    fn get_variable_value(&self, id: ExprId) -> Option<&Array> {
+    fn primal(&self, id: ExprId) -> Option<&Array> {
         self.0.get(&id)
     }
 }
 
 fn make_var_scalar(val: f64) -> (Expr, TestCtx) {
     let x = variable(());
-    let id = x.variable_id().unwrap();
+    let id = x.id();
     let mut map = HashMap::new();
     map.insert(id, Array::Scalar(val));
     (x, TestCtx(map))
@@ -31,20 +28,20 @@ fn make_var_scalar(val: f64) -> (Expr, TestCtx) {
 fn make_var_vec(vals: Vec<f64>) -> (Expr, TestCtx) {
     let n = vals.len();
     let x = variable(n);
-    let id = x.variable_id().unwrap();
+    let id = x.id();
     let mut map = HashMap::new();
-    map.insert(id, Array::from_vec(vals));
+    map.insert(id, Array::from(vals));
     (x, TestCtx(map))
 }
 
 fn direct_elementwise(a: &Expr, b: &Expr) -> [Expr; 4] {
-    let a = Arc::new(a.clone());
-    let b = Arc::new(b.clone());
+    let a = a.clone();
+    let b = b.clone();
     [
-        Expr::Add(a.clone(), b.clone()),
-        Expr::Mul(a.clone(), b.clone()),
-        Expr::Maximum(vec![a.clone(), b.clone()]),
-        Expr::Minimum(vec![a, b]),
+        Expr::new(ExprKind::Add(a.clone(), b.clone())),
+        Expr::new(ExprKind::Mul(a.clone(), b.clone())),
+        Expr::new(ExprKind::Maximum(vec![a.clone(), b.clone()])),
+        Expr::new(ExprKind::Minimum(vec![a, b])),
     ]
 }
 
@@ -78,8 +75,8 @@ fn test_eval_direct_elementwise_scalar_like_broadcasts() {
         for scalar in [
             constant(value),
             reshape(&constant(value), 1),
-            constant_dmatrix(matrix.clone()),
-            constant_sparse(crate::sparse::dense_to_csc(&matrix)),
+            constant(matrix.clone()),
+            constant(crate::sparse::dense_to_csc(&matrix)),
         ] {
             assert_direct_elementwise_values(&x, &scalar, &expected_x, &expanded, &ctx);
             assert_direct_elementwise_values(&scalar, &x, &expanded, &expected_x, &ctx);
@@ -90,9 +87,13 @@ fn test_eval_direct_elementwise_scalar_like_broadcasts() {
 #[test]
 fn test_eval_direct_elementwise_matrix_broadcasts() {
     let ctx = TestCtx(HashMap::new());
-    let row = constant_matrix(vec![1.0, 3.0, 5.0], 1, 3);
-    let col = constant_matrix(vec![2.0, 4.0], 2, 1);
-    let matrix = constant_matrix(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3);
+    let row = constant(nalgebra::DMatrix::from_vec(1, 3, vec![1.0, 3.0, 5.0]));
+    let col = constant(nalgebra::DMatrix::from_vec(2, 1, vec![2.0, 4.0]));
+    let matrix = constant(nalgebra::DMatrix::from_vec(
+        2,
+        3,
+        vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+    ));
     let row_expanded = DMatrix::from_vec(2, 3, vec![1.0, 1.0, 3.0, 3.0, 5.0, 5.0]);
     let col_expanded = DMatrix::from_vec(2, 3, vec![2.0, 4.0, 2.0, 4.0, 2.0, 4.0]);
     let matrix_values = DMatrix::from_vec(2, 3, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
@@ -109,22 +110,25 @@ fn test_eval_direct_elementwise_matrix_broadcasts() {
 #[test]
 fn test_eval_direct_extrema_broadcast_multiple_and_nested_arguments() {
     let ctx = TestCtx(HashMap::new());
-    let scalar = Arc::new(constant(3.0));
-    let row = Arc::new(constant_matrix(vec![1.0, 3.0, 5.0], 1, 3));
-    let col = Arc::new(constant_matrix(vec![2.0, 4.0], 2, 1));
+    let scalar = constant(3.0);
+    let row = constant(nalgebra::DMatrix::from_vec(1, 3, vec![1.0, 3.0, 5.0]));
+    let col = constant(nalgebra::DMatrix::from_vec(2, 1, vec![2.0, 4.0]));
     let args = vec![scalar.clone(), row.clone(), col.clone()];
     for (direct, nested, expected) in [
         (
-            Expr::Maximum(args.clone()),
-            Expr::Maximum(vec![
-                Arc::new(Expr::Maximum(vec![scalar.clone(), row.clone()])),
+            Expr::new(ExprKind::Maximum(args.clone())),
+            Expr::new(ExprKind::Maximum(vec![
+                Expr::new(ExprKind::Maximum(vec![scalar.clone(), row.clone()])),
                 col.clone(),
-            ]),
+            ])),
             vec![3.0, 4.0, 3.0, 4.0, 5.0, 5.0],
         ),
         (
-            Expr::Minimum(args),
-            Expr::Minimum(vec![Arc::new(Expr::Minimum(vec![scalar, row])), col]),
+            Expr::new(ExprKind::Minimum(args)),
+            Expr::new(ExprKind::Minimum(vec![
+                Expr::new(ExprKind::Minimum(vec![scalar, row])),
+                col,
+            ])),
             vec![1.0, 1.0, 2.0, 3.0, 2.0, 3.0],
         ),
     ] {
@@ -140,15 +144,15 @@ fn test_eval_direct_extrema_broadcast_multiple_and_nested_arguments() {
 #[test]
 fn test_eval_direct_elementwise_preserves_vector_shape_rules() {
     let (vector, ctx) = make_var_vec(vec![1.0, 3.0]);
-    let column = constant_matrix(vec![2.0, 4.0], 2, 1);
+    let column = constant(nalgebra::DMatrix::from_vec(2, 1, vec![2.0, 4.0]));
     let vector_values = DMatrix::from_vec(2, 1, vec![1.0, 3.0]);
     let column_values = DMatrix::from_vec(2, 1, vec![2.0, 4.0]);
     assert_direct_elementwise_values(&vector, &column, &vector_values, &column_values, &ctx);
 
     for other in [
-        constant_matrix(vec![2.0, 4.0], 1, 2),
-        constant_matrix(vec![2.0; 6], 2, 3),
-        constant_vec(vec![1.0, 2.0, 3.0]),
+        constant(nalgebra::DMatrix::from_vec(1, 2, vec![2.0, 4.0])),
+        constant(nalgebra::DMatrix::from_vec(2, 3, vec![2.0; 6])),
+        constant(vec![1.0, 2.0, 3.0]),
     ] {
         for expression in direct_elementwise(&vector, &other) {
             assert!(matches!(
@@ -162,10 +166,7 @@ fn test_eval_direct_elementwise_preserves_vector_shape_rules() {
 #[test]
 fn test_eval_direct_elementwise_rejects_mismatched_context_shape() {
     let x = variable(2);
-    let ctx = TestCtx(HashMap::from([(
-        x.variable_id().unwrap(),
-        Array::from_vec(vec![1.0, 2.0, 3.0]),
-    )]));
+    let ctx = TestCtx(HashMap::from([(x.id(), Array::from(vec![1.0, 2.0, 3.0]))]));
     for expression in direct_elementwise(&x, &constant(2.0)) {
         assert!(matches!(
             expression.value(&ctx),
@@ -178,7 +179,7 @@ fn test_eval_direct_elementwise_rejects_mismatched_context_shape() {
 fn test_eval_rejects_mismatched_variable_values() {
     let x = variable(2);
     for binding in [Array::Scalar(1.0), Array::Dense(DMatrix::zeros(1, 2))] {
-        let ctx = TestCtx(HashMap::from([(x.variable_id().unwrap(), binding)]));
+        let ctx = TestCtx(HashMap::from([(x.id(), binding)]));
         for expr in [&x, &norm2(&x)] {
             assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
         }
@@ -189,10 +190,7 @@ fn test_eval_rejects_mismatched_variable_values() {
 fn test_eval_rejects_variables_with_more_than_two_axes() {
     for k in [0, 1, 2] {
         let x = variable(vec![1, 1, k]);
-        let ctx = TestCtx(HashMap::from([(
-            x.variable_id().unwrap(),
-            Array::Scalar(3.0),
-        )]));
+        let ctx = TestCtx(HashMap::from([(x.id(), Array::Scalar(3.0))]));
         for expr in [&x, &sum(&x)] {
             assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
         }
@@ -295,8 +293,8 @@ fn test_eval_matmul_preserves_declared_shapes() -> Result<()> {
                 }
             };
             let ctx = TestCtx(HashMap::from([
-                (a.variable_id().unwrap(), values(&a_shape, a_values.clone())),
-                (b.variable_id().unwrap(), values(&b_shape, b_values.clone())),
+                (a.id(), values(&a_shape, a_values.clone())),
+                (b.id(), values(&b_shape, b_values.clone())),
             ]));
             let actual = expression.value(&ctx)?;
             if shape.is_scalar() {
@@ -325,11 +323,11 @@ fn test_eval_matmul_rejects_incompatible_shapes() {
         let b = variable(b_shape.clone());
         let ctx = TestCtx(HashMap::from([
             (
-                a.variable_id().unwrap(),
+                a.id(),
                 Array::Dense(DMatrix::zeros(a_shape.rows(), a_shape.cols())),
             ),
             (
-                b.variable_id().unwrap(),
+                b.id(),
                 Array::Dense(DMatrix::zeros(b_shape.rows(), b_shape.cols())),
             ),
         ]));
@@ -343,14 +341,8 @@ fn test_eval_matmul_rejects_incompatible_shapes() {
     let b = variable(2);
     for (rows_a, cols_a, rows_b, cols_b) in [(1, 2, 2, 1), (2, 1, 1, 2)] {
         let ctx = TestCtx(HashMap::from([
-            (
-                a.variable_id().unwrap(),
-                Array::Dense(DMatrix::zeros(rows_a, cols_a)),
-            ),
-            (
-                b.variable_id().unwrap(),
-                Array::Dense(DMatrix::zeros(rows_b, cols_b)),
-            ),
+            (a.id(), Array::Dense(DMatrix::zeros(rows_a, cols_a))),
+            (b.id(), Array::Dense(DMatrix::zeros(rows_b, cols_b))),
         ]));
         assert!(matches!(
             matmul(&a, &b).value(&ctx),
@@ -367,8 +359,8 @@ fn test_eval_matmul_rejects_mismatched_outer_dimensions() {
         matmul(&variable((3, 1)), &ones((1, 2))),
         matmul(&ones((2, 1)), &variable((1, 3))),
     ] {
-        let result = expr.eval_with(|child| match child {
-            Expr::Variable(_) => Ok(Array::Scalar(1.0)),
+        let result = expr.eval_with(|child| match child.kind() {
+            ExprKind::Variable(_) => Ok(Array::Scalar(1.0)),
             _ => child.value(&ctx),
         });
         assert!(matches!(result, Err(CvxError::InvalidProblem(_))));
@@ -389,8 +381,8 @@ fn test_eval_rejects_mismatched_compound_operand_shape() {
             matmul(&operand, &operand),
         ])
     {
-        let result = expr.eval_with(|child| match child {
-            Expr::Reshape(..) => Ok(Array::Scalar(1.0)),
+        let result = expr.eval_with(|child| match child.kind() {
+            ExprKind::Reshape(..) => Ok(Array::Scalar(1.0)),
             _ => child.value(&ctx),
         });
         assert!(matches!(result, Err(CvxError::InvalidProblem(_))));
@@ -433,7 +425,7 @@ fn test_eval_diag_preserves_input_shape() {
             values.push(Array::Scalar(2.0));
         }
         for value in values {
-            let ctx = TestCtx(HashMap::from([(x.variable_id().unwrap(), value)]));
+            let ctx = TestCtx(HashMap::from([(x.id(), value)]));
             let Array::Dense(actual) = diag(&x).value(&ctx).unwrap() else {
                 panic!("diag should return a dense array");
             };
@@ -455,8 +447,8 @@ fn test_eval_trace_rectangular_matrices() -> Result<()> {
     ] {
         let matrix = DMatrix::from_element(rows, cols, 2.0);
         for expression in [
-            constant_sparse(crate::sparse::dense_to_csc(&matrix)),
-            constant_dmatrix(matrix),
+            constant(crate::sparse::dense_to_csc(&matrix)),
+            constant(matrix),
         ] {
             let actual = trace(&expression).value(&ctx)?.as_scalar()?;
             assert!((actual - expected).abs() < 1e-12);
@@ -508,9 +500,9 @@ fn test_eval_promote_scalar_to_matrix() {
 
 #[test]
 fn test_eval_scalar_like_broadcast_add_sub_mul() -> Result<()> {
-    let matrix = constant_dmatrix(DMatrix::from_row_slice(2, 2, &[1.0, 2.0, 3.0, 4.0]));
-    let row_scalar = constant_vec(vec![10.0]);
-    let matrix_scalar = constant_dmatrix(DMatrix::from_row_slice(1, 1, &[2.0]));
+    let matrix = constant(DMatrix::from_row_slice(2, 2, &[1.0, 2.0, 3.0, 4.0]));
+    let row_scalar = constant(vec![10.0]);
+    let matrix_scalar = constant(DMatrix::from_row_slice(1, 1, &[2.0]));
     let (_, ctx) = make_var_scalar(0.0);
 
     let add_value = (&row_scalar + &matrix).value(&ctx)?;
@@ -534,12 +526,12 @@ fn test_eval_scalar_like_broadcast_add_sub_mul() -> Result<()> {
 
 #[test]
 fn test_eval_row_broadcast_add_sub_mul() -> Result<()> {
-    let matrix = constant_dmatrix(DMatrix::from_row_slice(
+    let matrix = constant(DMatrix::from_row_slice(
         2,
         3,
         &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
     ));
-    let row = constant_dmatrix(DMatrix::from_row_slice(1, 3, &[10.0, 20.0, 30.0]));
+    let row = constant(DMatrix::from_row_slice(1, 3, &[10.0, 20.0, 30.0]));
     let (_, ctx) = make_var_scalar(0.0);
 
     let add_value = (&row + &matrix).value(&ctx)?;
@@ -565,12 +557,12 @@ fn test_eval_row_broadcast_add_sub_mul() -> Result<()> {
 
 #[test]
 fn test_eval_column_broadcast_add_sub_mul() -> Result<()> {
-    let matrix = constant_dmatrix(DMatrix::from_row_slice(
+    let matrix = constant(DMatrix::from_row_slice(
         2,
         3,
         &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
     ));
-    let col = constant_dmatrix(DMatrix::from_row_slice(2, 1, &[10.0, 20.0]));
+    let col = constant(DMatrix::from_row_slice(2, 1, &[10.0, 20.0]));
     let (_, ctx) = make_var_scalar(0.0);
 
     let add_value = (&matrix + &col).value(&ctx)?;
@@ -597,8 +589,8 @@ fn test_eval_column_broadcast_add_sub_mul() -> Result<()> {
 #[test]
 #[should_panic(expected = "cannot broadcast shapes (2, 3) and (3, 2)")]
 fn test_eval_incompatible_broadcast_panics_at_construction() {
-    let a = constant_dmatrix(DMatrix::zeros(2, 3));
-    let b = constant_dmatrix(DMatrix::zeros(3, 2));
+    let a = constant(DMatrix::zeros(2, 3));
+    let b = constant(DMatrix::zeros(3, 2));
 
     let _ = &a + &b;
 }
@@ -616,7 +608,7 @@ fn test_eval_norm2() -> Result<()> {
 fn test_eval_singleton_norm2_preserves_extreme_magnitudes() -> Result<()> {
     for value in [-1e200, 1e-200] {
         let (x, ctx) = make_var_vec(vec![value, 0.0]);
-        for input in [x, reshape(&constant_vec(vec![value, 0.0]), 2)] {
+        for input in [x, reshape(&constant(vec![value, 0.0]), 2)] {
             for singleton in [
                 slice(&input, 0, 1),
                 select(
@@ -638,8 +630,8 @@ fn test_eval_singleton_norm_inf_preserves_nan() -> Result<()> {
     let (x, ctx) = make_var_vec(vec![f64::NAN]);
     for input in [
         x,
-        reshape(&constant_vec(vec![f64::NAN]), 1),
-        log(&reshape(&constant_vec(vec![-1.0]), 1)),
+        reshape(&constant(vec![f64::NAN]), 1),
+        log(&reshape(&constant(vec![-1.0]), 1)),
     ] {
         for singleton in [slice(&input, 0, 1), slice(&reshape(&input, (1, 1)), 0, 1)] {
             assert!(norm_inf(&singleton).value(&ctx)?.as_scalar()?.is_nan());
@@ -670,14 +662,11 @@ fn test_eval_sum() -> Result<()> {
 fn test_eval_cumsum_matrix_axes() {
     let values = DMatrix::from_vec(2, 3, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     let x = variable((2, 3));
-    let ctx = TestCtx(HashMap::from([(
-        x.variable_id().unwrap(),
-        Array::Dense(values.clone()),
-    )]));
+    let ctx = TestCtx(HashMap::from([(x.id(), Array::Dense(values.clone()))]));
     for input in [
         x,
-        constant_dmatrix(values.clone()),
-        constant_sparse(crate::sparse::dense_to_csc(&values)),
+        constant(values.clone()),
+        constant(crate::sparse::dense_to_csc(&values)),
     ] {
         for (expression, entries) in [
             (cumsum(&input), vec![1.0, 3.0, 3.0, 7.0, 5.0, 11.0]),
@@ -696,8 +685,8 @@ fn test_eval_cumsum_matrix_axes() {
 #[test]
 fn test_eval_rejects_invalid_sum_axis_before_indexing() {
     let ctx = TestCtx(HashMap::new());
-    let sum = Expr::Sum(Arc::new(reshape(&ones(2), 2)), Some(1));
-    let indexed = Expr::Index(Arc::new(sum.clone()), crate::expr::IndexSpec::all());
+    let sum = Expr::new(ExprKind::Sum(reshape(&ones(2), 2), Some(1)));
+    let indexed = Expr::new(ExprKind::Index(sum.clone(), crate::expr::IndexSpec::all()));
     for expr in [sum, indexed] {
         assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
     }
@@ -706,8 +695,8 @@ fn test_eval_rejects_invalid_sum_axis_before_indexing() {
 #[test]
 fn test_eval_cumsum_rejects_invalid_direct_axis() {
     let (x, ctx) = make_var_vec(vec![1.0, 2.0, 3.0]);
-    for input in [x, constant_vec(vec![1.0, 2.0, 3.0])] {
-        let expression = Expr::Cumsum(Arc::new(input), Some(2));
+    for input in [x, constant(vec![1.0, 2.0, 3.0])] {
+        let expression = Expr::new(ExprKind::Cumsum(input, Some(2)));
         assert!(matches!(
             expression.value(&ctx),
             Err(CvxError::InvalidProblem(_))
@@ -723,14 +712,11 @@ fn test_eval_singleton_selections_preserve_axes() {
         for sparse in [false, true] {
             let (value, constant) = if sparse {
                 let values = crate::sparse::dense_to_csc(&values);
-                (Array::Sparse(values.clone()), constant_sparse(values))
+                (Array::Sparse(values.clone()), constant(values))
             } else {
-                (
-                    Array::Dense(values.clone()),
-                    constant_dmatrix(values.clone()),
-                )
+                (Array::Dense(values.clone()), constant(values.clone()))
             };
-            let ctx = TestCtx(HashMap::from([(x.variable_id().unwrap(), value)]));
+            let ctx = TestCtx(HashMap::from([(x.id(), value)]));
             for input in [x.clone(), reshape(&constant, shape.clone())] {
                 let mut cases = Vec::new();
                 if shape.is_vector() {
@@ -803,11 +789,8 @@ fn test_eval_empty_slices_and_affine_transforms() -> Result<()> {
     for shape in [Shape::vector(3), Shape::matrix(3, 2)] {
         let x = variable(shape.clone());
         let values = DMatrix::from_element(shape.rows(), shape.cols(), 2.0);
-        let ctx = TestCtx(HashMap::from([(
-            x.variable_id().unwrap(),
-            Array::Dense(values.clone()),
-        )]));
-        let constant_input = reshape(&constant_dmatrix(values), shape.clone());
+        let ctx = TestCtx(HashMap::from([(x.id(), Array::Dense(values.clone()))]));
+        let constant_input = reshape(&constant(values), shape.clone());
         for input in [x, constant_input] {
             let slice_shape = if shape.is_vector() {
                 Shape::vector(0)
@@ -820,7 +803,7 @@ fn test_eval_empty_slices_and_affine_transforms() -> Result<()> {
                 .collect();
             if shape.is_matrix() {
                 cases.extend([
-                    (slicec(&input, 2, 2), Shape::matrix(3, 0)),
+                    (slice_cols(&input, 2, 2), Shape::matrix(3, 0)),
                     (
                         select(&input, AxisIndex::Slice(1, 1), AxisIndex::Slice(2, 2)),
                         Shape::matrix(0, 0),
@@ -860,14 +843,11 @@ fn test_eval_empty_slices_and_affine_transforms() -> Result<()> {
 fn test_eval_empty_matrix_axis_sums() {
     let x = variable((3, 2));
     let values = DMatrix::from_element(3, 2, 2.0);
-    let ctx = TestCtx(HashMap::from([(
-        x.variable_id().unwrap(),
-        Array::Dense(values.clone()),
-    )]));
-    for input in [x, constant_dmatrix(values)] {
+    let ctx = TestCtx(HashMap::from([(x.id(), Array::Dense(values.clone()))]));
+    for input in [x, constant(values)] {
         for empty in [
             slice(&input, 1, 1),
-            slicec(&input, 2, 2),
+            slice_cols(&input, 2, 2),
             select(&input, AxisIndex::Slice(1, 1), AxisIndex::Slice(2, 2)),
         ] {
             for (axis, length) in [(0, empty.shape().cols()), (1, empty.shape().rows())] {
@@ -883,7 +863,7 @@ fn test_eval_empty_matrix_axis_sums() {
 
 #[test]
 fn test_eval_matrix_first_axis_slice() {
-    let x = constant_dmatrix(DMatrix::from_row_slice(
+    let x = constant(DMatrix::from_row_slice(
         3,
         4,
         &[
@@ -907,7 +887,7 @@ fn test_eval_matrix_first_axis_slice() {
 
 #[test]
 fn test_eval_matrix_first_axis_index() {
-    let x = constant_dmatrix(DMatrix::from_row_slice(
+    let x = constant(DMatrix::from_row_slice(
         3,
         4,
         &[
@@ -931,7 +911,7 @@ fn test_eval_matrix_first_axis_index() {
 
 #[test]
 fn test_eval_matrix_column_index() {
-    let x = constant_dmatrix(DMatrix::from_row_slice(
+    let x = constant(DMatrix::from_row_slice(
         3,
         4,
         &[
@@ -939,7 +919,7 @@ fn test_eval_matrix_column_index() {
         ],
     ));
     let (_, ctx) = make_var_scalar(0.0);
-    let value = indexc(&x, 2).value(&ctx).unwrap();
+    let value = index_col(&x, 2).value(&ctx).unwrap();
 
     if let Array::Dense(m) = value {
         assert_eq!(m.nrows(), 3);
@@ -954,7 +934,7 @@ fn test_eval_matrix_column_index() {
 
 #[test]
 fn test_eval_matrix_scalar_select() -> Result<()> {
-    let x = constant_dmatrix(DMatrix::from_row_slice(
+    let x = constant(DMatrix::from_row_slice(
         3,
         4,
         &[
@@ -971,7 +951,7 @@ fn test_eval_matrix_scalar_select() -> Result<()> {
 
 #[test]
 fn test_eval_matrix_rectangular_select() {
-    let x = constant_dmatrix(DMatrix::from_row_slice(
+    let x = constant(DMatrix::from_row_slice(
         3,
         4,
         &[
@@ -997,7 +977,7 @@ fn test_eval_matrix_rectangular_select() {
 
 #[test]
 fn test_eval_matrix_column_slice_alias() {
-    let x = constant_dmatrix(DMatrix::from_row_slice(
+    let x = constant(DMatrix::from_row_slice(
         3,
         4,
         &[
@@ -1005,7 +985,7 @@ fn test_eval_matrix_column_slice_alias() {
         ],
     ));
     let (_, ctx) = make_var_scalar(0.0);
-    let value = slicec(&x, 1, 3).value(&ctx).unwrap();
+    let value = slice_cols(&x, 1, 3).value(&ctx).unwrap();
 
     if let Array::Dense(m) = value {
         assert_eq!(m.nrows(), 3);
@@ -1057,7 +1037,9 @@ fn test_eval_long_addition_chain() -> Result<()> {
     let objective = (0..110).fold(constant(0.0), |total, _| total + &x);
     assert!((objective.value(&ctx)?.as_scalar()? - 220.0).abs() < 1e-12);
 
-    let solution = Problem::minimize(objective).constraint(x.eq(1.0)).solve()?;
+    let solution = Problem::minimize(objective)
+        .subject_to([x.eq(1.0)])
+        .solve()?;
     assert_eq!(solution.status, SolveStatus::Optimal);
     assert!((solution.value.unwrap() - 110.0).abs() < 1e-6);
     Ok(())

@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 //! Finite constant values with nonlinear domain checks.
 
 use super::{Array, Expr};
+use crate::expr::ExprKind;
 use crate::expr::power::PowerKind;
 use crate::expr::semidefinite::{self, Definiteness};
 
@@ -18,43 +19,44 @@ pub(crate) enum ConstantEvaluation {
 pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
     use ConstantEvaluation::{InvalidDomain, Value};
 
-    if matches!(expr, Expr::Power(_, p) if PowerKind::classify(*p).is_none()) {
+    if matches!(expr.kind(), ExprKind::Power(_, p) if PowerKind::classify(*p).is_none()) {
         return None;
     }
 
-    let children: Vec<&Expr> = match expr {
-        Expr::Variable(_) => return None,
-        Expr::Constant(c) => {
+    let children: Vec<&Expr> = match expr.kind() {
+        ExprKind::Variable(_) => return None,
+        ExprKind::Constant(c) => {
             return all_entries(&c.value, f64::is_finite).then(|| Value(c.value.clone()));
         }
-        Expr::Add(a, b)
-        | Expr::Mul(a, b)
-        | Expr::MatMul(a, b)
-        | Expr::QuadForm(a, b)
-        | Expr::QuadOverLin(a, b) => vec![a, b],
-        Expr::Neg(a)
-        | Expr::Promote(a, _)
-        | Expr::Sum(a, _)
-        | Expr::Reshape(a, _)
-        | Expr::Index(a, _)
-        | Expr::Transpose(a)
-        | Expr::Trace(a)
-        | Expr::Norm1(a)
-        | Expr::Norm2(a)
-        | Expr::NormInf(a)
-        | Expr::Abs(a)
-        | Expr::Pos(a)
-        | Expr::NegPart(a)
-        | Expr::SumSquares(a)
-        | Expr::Exp(a)
-        | Expr::Log(a)
-        | Expr::Entropy(a)
-        | Expr::Power(a, _)
-        | Expr::Cumsum(a, _)
-        | Expr::Diag(a) => vec![a],
-        Expr::VStack(exprs) | Expr::HStack(exprs) | Expr::Maximum(exprs) | Expr::Minimum(exprs) => {
-            exprs.iter().map(|e| e.as_ref()).collect()
-        }
+        ExprKind::Add(a, b)
+        | ExprKind::Mul(a, b)
+        | ExprKind::MatMul(a, b)
+        | ExprKind::QuadForm(a, b)
+        | ExprKind::QuadOverLin(a, b) => vec![a, b],
+        ExprKind::Neg(a)
+        | ExprKind::Promote(a, _)
+        | ExprKind::Sum(a, _)
+        | ExprKind::Reshape(a, _)
+        | ExprKind::Index(a, _)
+        | ExprKind::Transpose(a)
+        | ExprKind::Trace(a)
+        | ExprKind::Norm1(a)
+        | ExprKind::Norm2(a)
+        | ExprKind::NormInf(a)
+        | ExprKind::Abs(a)
+        | ExprKind::Pos(a)
+        | ExprKind::NegPart(a)
+        | ExprKind::SumSquares(a)
+        | ExprKind::Exp(a)
+        | ExprKind::Log(a)
+        | ExprKind::Entropy(a)
+        | ExprKind::Power(a, _)
+        | ExprKind::Cumsum(a, _)
+        | ExprKind::Diag(a) => vec![a],
+        ExprKind::VStack(exprs)
+        | ExprKind::HStack(exprs)
+        | ExprKind::Maximum(exprs)
+        | ExprKind::Minimum(exprs) => exprs.iter().collect(),
     };
 
     let mut values = Vec::with_capacity(children.len());
@@ -73,7 +75,7 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
 fn fold_node(expr: &Expr, mut values: Vec<Array>, invalid: bool) -> Option<ConstantEvaluation> {
     use ConstantEvaluation::{InvalidDomain, Value};
 
-    let corrected_matrix = if let Expr::QuadForm(x, p) = expr {
+    let corrected_matrix = if let ExprKind::QuadForm(x, p) = expr.kind() {
         let p = p.constant_value()?;
         let analysis = semidefinite::analyze(p)?;
         let shape = x.try_shape().ok()?;
@@ -95,11 +97,11 @@ fn fold_node(expr: &Expr, mut values: Vec<Array>, invalid: bool) -> Option<Const
         values[1] = Array::Dense(matrix);
     }
 
-    let in_domain = match expr {
-        Expr::Log(_) => all_entries(&values[0], |x| x > 0.0),
-        Expr::Entropy(_) => all_entries(&values[0], |x| x >= 0.0),
-        Expr::QuadOverLin(_, _) => values[1].scalar_entry()? > 0.0,
-        Expr::Power(_, p) => {
+    let in_domain = match expr.kind() {
+        ExprKind::Log(_) => all_entries(&values[0], |x| x > 0.0),
+        ExprKind::Entropy(_) => all_entries(&values[0], |x| x >= 0.0),
+        ExprKind::QuadOverLin(_, _) => values[1].scalar_entry()? > 0.0,
+        ExprKind::Power(_, p) => {
             let kind = PowerKind::classify(*p)?;
             all_entries(&values[0], |x| kind.contains(x))
         }
@@ -133,10 +135,7 @@ mod tests {
     use crate::atoms::{
         entropy, exp, index, log, matmul, power, quad_form, quad_over_lin, reshape, select, slice,
     };
-    use crate::expr::{
-        Array, AxisIndex, Expr, VariableExt, constant, constant_matrix, constant_sparse,
-        constant_vec, variable,
-    };
+    use crate::expr::{Array, AxisIndex, Expr, VariableBuilder, constant};
 
     fn assert_scalar(expr: Expr, expected: f64) {
         let Some(ConstantEvaluation::Value(value)) = evaluate_constant(&expr) else {
@@ -147,8 +146,8 @@ mod tests {
 
     #[test]
     fn singleton_selection_folding_preserves_array_variants() {
-        let vector = reshape(&constant_vec(vec![2.0, 0.0, 5.0]), 3);
-        let matrix = constant_sparse(nalgebra_sparse::CscMatrix::identity(2));
+        let vector = reshape(&constant(vec![2.0, 0.0, 5.0]), 3);
+        let matrix = constant(nalgebra_sparse::CscMatrix::identity(2));
         for (expression, scalar, expected) in [
             (slice(&vector, 2, 3), false, 5.0),
             (index(&vector, 2), true, 5.0),
@@ -184,7 +183,7 @@ mod tests {
             (log(&constant(std::f64::consts::E)), 1.0),
             (entropy(&constant(0.0)), 0.0),
             (
-                quad_over_lin(&constant_vec(vec![-3.0, 4.0]), &constant(5.0)),
+                quad_over_lin(&constant(vec![-3.0, 4.0]), &constant(5.0)),
                 5.0,
             ),
             (power(&constant(-2.0), 0.0), 1.0),
@@ -223,7 +222,7 @@ mod tests {
 
     #[test]
     fn sparse_implicit_zeros_participate_in_domain_checks() {
-        let identity = constant_sparse(nalgebra_sparse::CscMatrix::identity(2));
+        let identity = constant(nalgebra_sparse::CscMatrix::identity(2));
         for expression in [log(&identity), power(&identity, -1.0)] {
             assert!(matches!(
                 evaluate_constant(&expression),
@@ -254,8 +253,8 @@ mod tests {
 
     #[test]
     fn variable_presence_prevents_folding_invalid_children() {
-        let invalid = log(&constant_matrix(vec![-1.0], 1, 1));
-        let x = variable((1, 1)).nonneg();
+        let invalid = log(&constant(nalgebra::DMatrix::from_vec(1, 1, vec![-1.0])));
+        let x = VariableBuilder::new((1, 1)).nonneg().build();
         for expression in [
             &invalid + &x,
             &x + &invalid,
@@ -285,20 +284,34 @@ mod tests {
 
     #[test]
     fn quadratic_forms_apply_supported_corrections() {
-        let x = constant_vec(vec![1.0, 2.0]);
+        let x = constant(vec![1.0, 2.0]);
         assert_scalar(
-            quad_form(&x, &constant_matrix(vec![1.0, 0.0, 0.0, 1.0], 2, 2)),
+            quad_form(
+                &x,
+                &constant(nalgebra::DMatrix::from_vec(2, 2, vec![1.0, 0.0, 0.0, 1.0])),
+            ),
             5.0,
         );
         assert_scalar(
-            quad_form(&x, &constant_matrix(vec![1.0, 0.0, 1e-12, 1.0], 2, 2)),
+            quad_form(
+                &x,
+                &constant(nalgebra::DMatrix::from_vec(
+                    2,
+                    2,
+                    vec![1.0, 0.0, 1e-12, 1.0],
+                )),
+            ),
             5.0 + 2e-12,
         );
-        let scaled = constant_vec(vec![1.0, 1e8]);
+        let scaled = constant(vec![1.0, 1e8]);
         for sign in [1.0, -1.0] {
             let q = quad_form(
                 &scaled,
-                &constant_matrix(vec![sign, 0.0, 0.0, -sign * 1e-16], 2, 2),
+                &constant(nalgebra::DMatrix::from_vec(
+                    2,
+                    2,
+                    vec![sign, 0.0, 0.0, -sign * 1e-16],
+                )),
             );
             assert_scalar(q.clone(), sign);
             assert_scalar(&q * &q, 1.0);
@@ -308,14 +321,14 @@ mod tests {
             vec![1.0, 0.0, 0.5, 1.0],
             vec![1.0, 0.0, 0.0, f64::INFINITY],
         ] {
-            let matrix = constant_matrix(entries, 2, 2);
+            let matrix = constant(nalgebra::DMatrix::from_vec(2, 2, entries));
             assert!(evaluate_constant(&quad_form(&x, &matrix)).is_none());
         }
         assert!(evaluate_constant(&quad_form(&x, &constant(1.0))).is_none());
         assert!(
             evaluate_constant(&quad_form(
-                &constant_matrix(vec![1.0, 2.0], 1, 2),
-                &constant_matrix(vec![1.0, 0.0, 0.0, 1.0], 2, 2),
+                &constant(nalgebra::DMatrix::from_vec(1, 2, vec![1.0, 2.0])),
+                &constant(nalgebra::DMatrix::from_vec(2, 2, vec![1.0, 0.0, 0.0, 1.0])),
             ))
             .is_none()
         );
