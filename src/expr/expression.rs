@@ -5,14 +5,13 @@ SPDX-License-Identifier: Apache-2.0
 
 //! Core expression types for cvxrust.
 //!
-//! The `Expr` enum represents all possible expressions in the DCP framework.
 //! Expressions form an immutable DAG (directed acyclic graph) using `Arc` for sharing.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use super::array::Array;
-pub use super::indexing::{AxisIndex, IndexSpec};
+use super::array::Array;
+use super::indexing::IndexSpec;
 use super::shape::Shape;
 
 /// Unique identifier for expressions.
@@ -21,28 +20,20 @@ pub struct ExprId(u64);
 
 impl ExprId {
     /// Generate a new unique ID.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-        ExprId(NEXT_ID.fetch_add(1, Ordering::SeqCst))
+        ExprId(NEXT_ID.fetch_add(1, Ordering::Relaxed))
     }
 
     /// Get the raw ID value.
-    pub fn raw(&self) -> u64 {
+    pub(crate) fn raw(&self) -> u64 {
         self.0
-    }
-}
-
-impl Default for ExprId {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
 /// Data for a variable expression.
 #[derive(Debug, Clone)]
-pub struct VariableData {
-    /// Unique identifier.
-    pub id: ExprId,
+pub(crate) struct VariableData {
     /// Shape of the variable.
     pub shape: Shape,
     /// Optional name for display.
@@ -53,28 +44,24 @@ pub struct VariableData {
     pub nonpos: bool,
 }
 
-/// Data for a constant expression.
 #[derive(Debug, Clone)]
-pub struct ConstantData {
-    /// Unique identifier.
-    pub id: ExprId,
-    /// The constant value.
+pub(crate) struct ConstantData {
+    pub shape: Shape,
     pub value: Array,
 }
 
-impl ConstantData {
-    /// Get the shape of the constant.
-    pub fn shape(&self) -> Shape {
-        self.value.shape()
-    }
+/// An immutable mathematical expression. Clones share their data and ID.
+#[derive(Debug, Clone)]
+pub struct Expr(Arc<Node>);
+
+#[derive(Debug)]
+struct Node {
+    id: ExprId,
+    kind: ExprKind,
 }
 
-/// The core expression type - an algebraic data type.
-///
-/// All expressions are immutable and use `Arc` for efficient sharing.
-/// This allows building expression DAGs without copying.
-#[derive(Debug, Clone)]
-pub enum Expr {
+#[derive(Debug)]
+pub(crate) enum ExprKind {
     // Leaf nodes
     /// A decision variable.
     Variable(VariableData),
@@ -83,73 +70,104 @@ pub enum Expr {
 
     // Affine atoms
     /// Elementwise addition with broadcasting: `a + b`.
-    Add(Arc<Expr>, Arc<Expr>),
+    Add(Expr, Expr),
     /// Elementwise negation: `-a`.
-    Neg(Arc<Expr>),
+    Neg(Expr),
     /// Elementwise multiplication with broadcasting: `a * b`.
     ///
-    /// DCP requires a constant operand. Use [`Expr::MatMul`] for matrix multiplication.
-    Mul(Arc<Expr>, Arc<Expr>),
+    /// DCP requires a constant operand. Use [`ExprKind::MatMul`] for matrix multiplication.
+    Mul(Expr, Expr),
     /// Promote a scalar-like expression to a larger shape.
-    Promote(Arc<Expr>, Shape),
+    Promote(Expr, Shape),
     /// Summation with optional axis.
-    Sum(Arc<Expr>, Option<usize>),
+    Sum(Expr, Option<usize>),
     /// Reshape to new shape.
-    Reshape(Arc<Expr>, Shape),
+    Reshape(Expr, Shape),
     /// Indexing/slicing.
-    Index(Arc<Expr>, IndexSpec),
+    Index(Expr, IndexSpec),
     /// Vertical stack: `[a; b; ...]`.
-    VStack(Vec<Arc<Expr>>),
+    VStack(Vec<Expr>),
     /// Horizontal stack: `[a, b, ...]`.
-    HStack(Vec<Arc<Expr>>),
+    HStack(Vec<Expr>),
     /// Transpose.
-    Transpose(Arc<Expr>),
+    Transpose(Expr),
     /// Matrix trace.
-    Trace(Arc<Expr>),
+    Trace(Expr),
     /// Matrix-vector or matrix-matrix multiplication.
-    MatMul(Arc<Expr>, Arc<Expr>),
+    MatMul(Expr, Expr),
 
     // Nonlinear atoms
     /// L1 norm of all entries.
-    Norm1(Arc<Expr>),
+    Norm1(Expr),
     /// Euclidean norm of all entries.
-    Norm2(Arc<Expr>),
+    Norm2(Expr),
     /// Largest absolute entry.
-    NormInf(Arc<Expr>),
+    NormInf(Expr),
     /// Absolute value (elementwise).
-    Abs(Arc<Expr>),
+    Abs(Expr),
     /// Positive part: `max(x, 0)` (elementwise).
-    Pos(Arc<Expr>),
+    Pos(Expr),
     /// Negative part: `max(-x, 0)` (elementwise).
-    NegPart(Arc<Expr>),
+    NegPart(Expr),
     /// Maximum of expressions.
-    Maximum(Vec<Arc<Expr>>),
+    Maximum(Vec<Expr>),
     /// Minimum of expressions.
-    Minimum(Vec<Arc<Expr>>),
+    Minimum(Vec<Expr>),
     /// Quadratic form: `x^T P x`.
-    QuadForm(Arc<Expr>, Arc<Expr>),
+    QuadForm(Expr, Expr),
     /// Sum of squares of all entries.
-    SumSquares(Arc<Expr>),
+    SumSquares(Expr),
     /// `sum_squares(x) / y` for scalar `y`.
-    QuadOverLin(Arc<Expr>, Arc<Expr>),
+    QuadOverLin(Expr, Expr),
     /// Exponential: `exp(x)` (elementwise).
-    Exp(Arc<Expr>),
+    Exp(Expr),
     /// Natural logarithm: `log(x)` (elementwise).
-    Log(Arc<Expr>),
+    Log(Expr),
     /// Entropy: `-x * log(x)` (elementwise).
-    Entropy(Arc<Expr>),
+    Entropy(Expr),
     /// Power: `x^p` (elementwise).
-    Power(Arc<Expr>, f64),
+    Power(Expr, f64),
 
     // Additional affine atoms
     /// Cumulative sum preserving shape: `None` or `Some(0)` accumulates down
     /// each matrix column, and `Some(1)` accumulates across each row.
-    Cumsum(Arc<Expr>, Option<usize>),
+    Cumsum(Expr, Option<usize>),
     /// Diagonal matrix from vector (or diagonal of matrix).
-    Diag(Arc<Expr>),
+    Diag(Expr),
 }
 
 impl Expr {
+    pub(crate) fn new(kind: ExprKind) -> Self {
+        Self(Arc::new(Node {
+            id: ExprId::new(),
+            kind,
+        }))
+    }
+
+    pub(crate) fn kind(&self) -> &ExprKind {
+        &self.0.kind
+    }
+
+    /// The identity of this expression, shared by all its clones.
+    ///
+    /// Only decision variables have a stored primal value.
+    pub fn id(&self) -> ExprId {
+        self.0.id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_variable_data(&self, edit: impl FnOnce(&mut VariableData)) -> Self {
+        let ExprKind::Variable(v) = self.kind() else {
+            panic!("expected variable")
+        };
+        let mut data = v.clone();
+        edit(&mut data);
+        Self(Arc::new(Node {
+            id: self.id(),
+            kind: ExprKind::Variable(data),
+        }))
+    }
+
     /// Get the shape of the expression.
     pub fn shape(&self) -> Shape {
         self.try_shape().unwrap_or_else(|error| panic!("{error}"))
@@ -172,72 +190,72 @@ impl Expr {
         let mut pending = Vec::new();
         let mut expr = self;
         'visit: loop {
-            let mut shape = match expr {
-                Expr::Variable(v) => v.shape.clone(),
-                Expr::Constant(c) => c.shape(),
-                Expr::Promote(_, shape) | Expr::Reshape(_, shape) => shape.clone(),
-                Expr::Sum(_, None)
-                | Expr::Trace(_)
-                | Expr::Norm1(_)
-                | Expr::Norm2(_)
-                | Expr::NormInf(_)
-                | Expr::QuadForm(_, _)
-                | Expr::SumSquares(_)
-                | Expr::QuadOverLin(_, _) => Shape::scalar(),
-                Expr::Neg(a)
-                | Expr::Abs(a)
-                | Expr::Pos(a)
-                | Expr::NegPart(a)
-                | Expr::Exp(a)
-                | Expr::Log(a)
-                | Expr::Entropy(a)
-                | Expr::Power(a, _)
-                | Expr::Cumsum(a, _) => {
+            let mut shape = match expr.kind() {
+                ExprKind::Variable(v) => v.shape.clone(),
+                ExprKind::Constant(c) => c.shape.clone(),
+                ExprKind::Promote(_, shape) | ExprKind::Reshape(_, shape) => shape.clone(),
+                ExprKind::Sum(_, None)
+                | ExprKind::Trace(_)
+                | ExprKind::Norm1(_)
+                | ExprKind::Norm2(_)
+                | ExprKind::NormInf(_)
+                | ExprKind::QuadForm(_, _)
+                | ExprKind::SumSquares(_)
+                | ExprKind::QuadOverLin(_, _) => Shape::scalar(),
+                ExprKind::Neg(a)
+                | ExprKind::Abs(a)
+                | ExprKind::Pos(a)
+                | ExprKind::NegPart(a)
+                | ExprKind::Exp(a)
+                | ExprKind::Log(a)
+                | ExprKind::Entropy(a)
+                | ExprKind::Power(a, _)
+                | ExprKind::Cumsum(a, _) => {
                     expr = a;
                     continue;
                 }
-                Expr::Add(a, b) | Expr::Mul(a, b) => {
+                ExprKind::Add(a, b) | ExprKind::Mul(a, b) => {
                     pending.push(Pending::Right(b, Shape::try_broadcast));
                     expr = a;
                     continue;
                 }
-                Expr::MatMul(a, b) => {
+                ExprKind::MatMul(a, b) => {
                     pending.push(Pending::Right(b, Shape::try_matmul));
                     expr = a;
                     continue;
                 }
-                Expr::Sum(a, Some(axis)) => {
+                ExprKind::Sum(a, Some(axis)) => {
                     pending.push(Pending::Sum(*axis));
                     expr = a;
                     continue;
                 }
-                Expr::Index(a, spec) => {
+                ExprKind::Index(a, spec) => {
                     pending.push(Pending::Index(spec));
                     expr = a;
                     continue;
                 }
-                Expr::Transpose(a) => {
+                ExprKind::Transpose(a) => {
                     pending.push(Pending::Transpose);
                     expr = a;
                     continue;
                 }
-                Expr::Diag(a) => {
+                ExprKind::Diag(a) => {
                     pending.push(Pending::Diag);
                     expr = a;
                     continue;
                 }
-                Expr::VStack(exprs)
-                | Expr::HStack(exprs)
-                | Expr::Maximum(exprs)
-                | Expr::Minimum(exprs) => {
+                ExprKind::VStack(exprs)
+                | ExprKind::HStack(exprs)
+                | ExprKind::Maximum(exprs)
+                | ExprKind::Minimum(exprs) => {
                     if let Some((first, rest)) = exprs.split_first() {
-                        let combine: Combine = match expr {
-                            Expr::VStack(_) => Shape::try_vstack,
-                            Expr::HStack(_) => Shape::try_hstack,
+                        let combine: Combine = match expr.kind() {
+                            ExprKind::VStack(_) => Shape::try_vstack,
+                            ExprKind::HStack(_) => Shape::try_hstack,
                             _ => Shape::try_broadcast,
                         };
                         pending.extend(rest.iter().rev().map(|e| Pending::Right(e, combine)));
-                        if matches!(expr, Expr::VStack(_) | Expr::HStack(_)) {
+                        if matches!(expr.kind(), ExprKind::VStack(_) | ExprKind::HStack(_)) {
                             pending.push(Pending::Matrix);
                         }
                         expr = first;
@@ -266,28 +284,20 @@ impl Expr {
         }
     }
 
-    /// Get the unique ID if this is a variable.
-    pub fn variable_id(&self) -> Option<ExprId> {
-        match self {
-            Expr::Variable(v) => Some(v.id),
-            _ => None,
-        }
-    }
-
-    /// Check if this expression is a constant.
+    /// Check if this node is a literal constant.
     pub fn is_constant(&self) -> bool {
-        matches!(self, Expr::Constant(_))
+        matches!(self.kind(), ExprKind::Constant(_))
     }
 
     /// Check if this expression is a variable.
     pub fn is_variable(&self) -> bool {
-        matches!(self, Expr::Variable(_))
+        matches!(self.kind(), ExprKind::Variable(_))
     }
 
-    /// Get the constant value if this is a constant expression.
+    /// Borrow the stored value of a literal constant.
     pub fn constant_value(&self) -> Option<&Array> {
-        match self {
-            Expr::Constant(c) => Some(&c.value),
+        match self.kind() {
+            ExprKind::Constant(c) => Some(&c.value),
             _ => None,
         }
     }
@@ -296,26 +306,13 @@ impl Expr {
     pub fn variables(&self) -> Vec<ExprId> {
         let mut vars = Vec::new();
         self.visit(&mut |node| {
-            if let Some(id) = node.variable_id() {
-                vars.push(id);
+            if node.is_variable() {
+                vars.push(node.id());
             }
         });
         vars.sort_by_key(|id| id.0);
         vars.dedup();
         vars
-    }
-}
-
-// Convenient From implementations for automatic conversion
-impl From<f64> for Expr {
-    fn from(value: f64) -> Self {
-        crate::expr::constant(value)
-    }
-}
-
-impl From<i32> for Expr {
-    fn from(value: i32) -> Self {
-        crate::expr::constant(value as f64)
     }
 }
 
@@ -345,97 +342,93 @@ mod tests {
 
     #[test]
     fn test_variable_shape() {
-        let var = Expr::Variable(VariableData {
-            id: ExprId::new(),
+        let var = Expr::new(ExprKind::Variable(VariableData {
             shape: Shape::vector(5),
             name: Some("x".to_string()),
             nonneg: false,
             nonpos: false,
-        });
+        }));
         assert_eq!(var.shape(), Shape::vector(5));
         assert!(var.is_variable());
     }
 
     #[test]
     fn test_constant_shape() {
-        let c = Expr::Constant(ConstantData {
-            id: ExprId::new(),
-            value: Array::from_vec(vec![1.0, 2.0, 3.0]),
-        });
+        let c = Expr::new(ExprKind::Constant(ConstantData {
+            shape: Shape::matrix(3, 1),
+            value: Array::from(vec![1.0, 2.0, 3.0]),
+        }));
         assert_eq!(c.shape(), Shape::matrix(3, 1));
         assert!(c.is_constant());
     }
 
     #[test]
     fn test_sum_axis_shape() {
-        let x = Expr::Variable(VariableData {
-            id: ExprId::new(),
+        let x = Expr::new(ExprKind::Variable(VariableData {
             shape: Shape::matrix(2, 3),
             name: None,
             nonneg: false,
             nonpos: false,
-        });
+        }));
 
         assert_eq!(
-            Expr::Sum(Arc::new(x.clone()), Some(0)).shape(),
+            Expr::new(ExprKind::Sum(x.clone(), Some(0))).shape(),
             Shape::vector(3)
         );
-        assert_eq!(Expr::Sum(Arc::new(x), Some(1)).shape(), Shape::vector(2));
+        assert_eq!(
+            Expr::new(ExprKind::Sum(x, Some(1))).shape(),
+            Shape::vector(2)
+        );
     }
 
     #[test]
     #[should_panic(expected = "axis 2 out of bounds for shape (2, 3)")]
     fn test_sum_axis_invalid_direct_expr_shape_panics() {
-        let x = Expr::Variable(VariableData {
-            id: ExprId::new(),
+        let x = Expr::new(ExprKind::Variable(VariableData {
             shape: Shape::matrix(2, 3),
             name: None,
             nonneg: false,
             nonpos: false,
-        });
+        }));
 
-        let _ = Expr::Sum(Arc::new(x), Some(2)).shape();
+        let _ = Expr::new(ExprKind::Sum(x, Some(2))).shape();
     }
 
     #[test]
     #[should_panic(expected = "vstack requires matching column counts")]
     fn test_vstack_mismatched_columns_direct_expr_shape_panics() {
-        let x = Expr::Variable(VariableData {
-            id: ExprId::new(),
+        let x = Expr::new(ExprKind::Variable(VariableData {
             shape: Shape::matrix(2, 3),
             name: None,
             nonneg: false,
             nonpos: false,
-        });
-        let y = Expr::Variable(VariableData {
-            id: ExprId::new(),
+        }));
+        let y = Expr::new(ExprKind::Variable(VariableData {
             shape: Shape::matrix(3, 2),
             name: None,
             nonneg: false,
             nonpos: false,
-        });
+        }));
 
-        let _ = Expr::VStack(vec![Arc::new(x), Arc::new(y)]).shape();
+        let _ = Expr::new(ExprKind::VStack(vec![x, y])).shape();
     }
 
     #[test]
     #[should_panic(expected = "hstack requires matching row counts")]
     fn test_hstack_mismatched_rows_direct_expr_shape_panics() {
-        let x = Expr::Variable(VariableData {
-            id: ExprId::new(),
+        let x = Expr::new(ExprKind::Variable(VariableData {
             shape: Shape::matrix(2, 3),
             name: None,
             nonneg: false,
             nonpos: false,
-        });
-        let y = Expr::Variable(VariableData {
-            id: ExprId::new(),
+        }));
+        let y = Expr::new(ExprKind::Variable(VariableData {
             shape: Shape::matrix(3, 3),
             name: None,
             nonneg: false,
             nonpos: false,
-        });
+        }));
 
-        let _ = Expr::HStack(vec![Arc::new(x), Arc::new(y)]).shape();
+        let _ = Expr::new(ExprKind::HStack(vec![x, y])).shape();
     }
 }

@@ -3,36 +3,27 @@ Copyright 2026 CVXRust Authors
 SPDX-License-Identifier: Apache-2.0
 */
 
-//! Expression types and creation utilities.
-//!
-//! This module provides the core expression types for building optimization problems:
-//! - `Expr` - The main expression enum representing all expressions
-//! - `Shape` - Shape information for expressions
-//! - Variable creation via `variable()` and `VariableBuilder`
-//! - Constant creation via `constant()` and related functions
+//! Immutable expressions and their numerical values.
 
 mod array;
-pub mod constant;
-pub mod eval;
-pub mod expression;
+mod constant;
+pub(crate) mod eval;
+mod expression;
 mod indexing;
 mod operators;
 pub(crate) mod power;
 pub(crate) mod semidefinite;
-pub mod shape;
+mod shape;
 mod traversal;
-pub mod variable;
+mod variable;
 
-// Re-export main types
+pub use array::Array;
 pub(crate) use array::symmetric_part;
-pub use constant::{
-    IntoConstant, constant, constant_dmatrix, constant_matrix, constant_sparse, constant_vec, eye,
-    ones, zeros,
-};
+pub use constant::{ConstantInput, constant, eye, ones, zeros};
 pub use eval::Evaluable;
-pub use expression::{Array, AxisIndex, ConstantData, Expr, ExprId, IndexSpec, VariableData};
+pub(crate) use expression::ExprKind;
+pub use expression::{Expr, ExprId};
+pub use indexing::AxisIndex;
+pub(crate) use indexing::IndexSpec;
 pub use shape::Shape;
-pub use variable::{
-    VariableBuilder, VariableExt, matrix_var, named_variable, nonneg_variable, nonpos_variable,
-    scalar_var, var, variable, vector_var,
-};
+pub use variable::{VariableBuilder, variable};
