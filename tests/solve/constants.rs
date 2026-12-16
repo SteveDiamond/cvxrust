@@ -91,10 +91,17 @@ fn selected_constants_retain_domain_checks_after_discarding_overflow() {
 
 #[test]
 fn quadratic_ratios_reject_known_nonpositive_denominators() {
+    let x = variable(());
     let overflow = sum_squares(&constant(f64::MAX));
-    let zero = index(&vstack(vec![-overflow, constant(0.0)]), 1);
-    for denominator in [zero, constant(0.0), constant(-1.0)] {
-        let x = variable(());
+    let zero = index(&vstack(vec![-&overflow, constant(0.0)]), 1);
+    let selected = index(&vstack(vec![overflow, x.clone(), constant(0.0)]), 2);
+    for denominator in [
+        zero,
+        selected,
+        0.0 * norm_inf(&abs(&x)),
+        constant(0.0),
+        constant(-1.0),
+    ] {
         let ratio = quad_over_lin(&x, &denominator);
         assert_infeasible(Problem::minimize(ratio.clone()));
         assert_infeasible(Problem::minimize(constant(1.0)).subject_to([ratio.le(1.0)]));

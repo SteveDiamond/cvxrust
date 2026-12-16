@@ -77,9 +77,11 @@ impl LinExpr {
         }
     }
 
-    /// Check if this is a constant (no variables).
+    /// Indexing or scaling can leave a variable with an all-zero coefficient.
     pub fn is_constant(&self) -> bool {
-        self.coeffs.is_empty()
+        self.coeffs
+            .values()
+            .all(|coefficient| coefficient.values().iter().all(|&value| value == 0.0))
     }
 
     /// Get the output size (flattened).

@@ -433,11 +433,7 @@ impl CanonContext<'_> {
         assert!(axis <= 1, "cumsum axis must be 0 or 1");
 
         let mut cx = self.canonicalize_expr(x, false).as_linear().clone();
-        if cx
-            .coeffs
-            .values()
-            .all(|coefficient| coefficient.values().iter().all(|&value| value == 0.0))
-        {
+        if cx.is_constant() {
             if axis == 0 {
                 for j in 0..cx.constant.ncols() {
                     for i in 1..cx.constant.nrows() {
