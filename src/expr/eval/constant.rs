@@ -100,43 +100,13 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
                 continue;
             }
         };
+        if matches!(expr.kind(), ExprKind::Power(_, p) if PowerKind::classify(*p).is_none()) {
+            return None;
+        }
         expr.validate_result_storage().ok()?;
         pending.push(Fold(expr, results.len()));
-        match expr.kind() {
-            ExprKind::Variable(_) => return None,
-            ExprKind::Power(_, p) if PowerKind::classify(*p).is_none() => return None,
-            ExprKind::Constant(_) => {}
-            ExprKind::Add(a, b)
-            | ExprKind::Mul(a, b)
-            | ExprKind::MatMul(a, b)
-            | ExprKind::QuadForm(a, b)
-            | ExprKind::QuadOverLin(a, b) => pending.extend([Visit(b), Visit(a)]),
-            ExprKind::Neg(a)
-            | ExprKind::Promote(a, _)
-            | ExprKind::Sum(a, _)
-            | ExprKind::Reshape(a, _)
-            | ExprKind::Index(a, _)
-            | ExprKind::Transpose(a)
-            | ExprKind::Trace(a)
-            | ExprKind::Norm1(a)
-            | ExprKind::Norm2(a)
-            | ExprKind::NormInf(a)
-            | ExprKind::InducedNorm(a, _)
-            | ExprKind::Abs(a)
-            | ExprKind::Pos(a)
-            | ExprKind::NegPart(a)
-            | ExprKind::SumSquares(a)
-            | ExprKind::Exp(a)
-            | ExprKind::Log(a)
-            | ExprKind::Entropy(a)
-            | ExprKind::Power(a, _)
-            | ExprKind::Cumsum(a, _)
-            | ExprKind::Diag(a) => pending.push(Visit(a)),
-            ExprKind::VStack(exprs)
-            | ExprKind::HStack(exprs)
-            | ExprKind::Maximum(exprs)
-            | ExprKind::Minimum(exprs) => pending.extend(exprs.iter().rev().map(Visit)),
-        }
+        expr.kind()
+            .for_each_child_rev(|child| pending.push(Visit(child)));
     }
     results.pop()
 }

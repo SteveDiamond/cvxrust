@@ -57,7 +57,30 @@ pub struct Expr(Arc<Node>);
 #[derive(Debug)]
 struct Node {
     id: ExprId,
-    kind: ExprKind,
+    // Present until the last owner releases the node.
+    kind: Option<ExprKind>,
+}
+
+impl Node {
+    fn detach_children(&mut self, pending: &mut Vec<Expr>) {
+        if let Some(kind) = self.kind.take() {
+            // Hold each child alive until the parent has released its references.
+            kind.for_each_child_rev(|child| pending.push(child.clone()));
+        }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        // Release uniquely owned descendants without recursing down long chains.
+        let mut pending = Vec::new();
+        self.detach_children(&mut pending);
+        while let Some(Expr(child)) = pending.pop() {
+            if let Some(mut node) = Arc::into_inner(child) {
+                node.detach_children(&mut pending);
+            }
+        }
+    }
 }
 
 /// Supported induced matrix norms.
@@ -151,12 +174,12 @@ impl Expr {
     pub(crate) fn new(kind: ExprKind) -> Self {
         Self(Arc::new(Node {
             id: ExprId::new(),
-            kind,
+            kind: Some(kind),
         }))
     }
 
     pub(crate) fn kind(&self) -> &ExprKind {
-        &self.0.kind
+        self.0.kind.as_ref().expect("a live node has a kind")
     }
 
     /// The identity of this expression, shared by all its clones.
@@ -175,7 +198,7 @@ impl Expr {
         edit(&mut data);
         Self(Arc::new(Node {
             id: self.id(),
-            kind: ExprKind::Variable(data),
+            kind: Some(ExprKind::Variable(data)),
         }))
     }
 
@@ -350,6 +373,20 @@ mod tests {
         let x = crate::expr::variable(());
         let sum = (0..400).fold(x.clone(), |acc, _| acc + &x);
         assert!(sum.shape().is_scalar());
+    }
+
+    #[test]
+    fn dropping_deep_expressions_preserves_shared_nodes() {
+        let x = crate::expr::variable(());
+        let shared = (0..20_000).fold(x.clone(), |v, _| -v);
+        let weak = Arc::downgrade(&shared.0);
+        let pair = &shared + &shared;
+        drop(pair);
+        assert_eq!(shared.variables(), [x.id()]);
+        assert!(shared.shape().is_scalar());
+        drop(shared);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(Arc::strong_count(&x.0), 1);
     }
 
     #[test]

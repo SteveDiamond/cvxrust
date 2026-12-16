@@ -21,10 +21,19 @@ impl Expr {
 
     /// Visit each node in preorder, skipping its children when the callback returns false.
     pub(crate) fn visit_if(&self, descend: &mut impl FnMut(&Expr) -> bool) {
-        if !descend(self) {
-            return;
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if descend(node) {
+                node.kind().for_each_child_rev(|child| pending.push(child));
+            }
         }
-        match self.kind() {
+    }
+}
+
+impl ExprKind {
+    // Push children in reverse so a stack processes operands from left to right.
+    pub(super) fn for_each_child_rev<'a>(&'a self, mut visit: impl FnMut(&'a Expr)) {
+        match self {
             ExprKind::Variable(_) | ExprKind::Constant(_) => {}
 
             ExprKind::Add(a, b)
@@ -32,8 +41,8 @@ impl Expr {
             | ExprKind::MatMul(a, b)
             | ExprKind::QuadForm(a, b)
             | ExprKind::QuadOverLin(a, b) => {
-                a.visit_if(descend);
-                b.visit_if(descend);
+                visit(b);
+                visit(a);
             }
             ExprKind::Neg(a)
             | ExprKind::Promote(a, _)
@@ -56,14 +65,14 @@ impl Expr {
             | ExprKind::Power(a, _)
             | ExprKind::Cumsum(a, _)
             | ExprKind::Diag(a) => {
-                a.visit_if(descend);
+                visit(a);
             }
             ExprKind::VStack(exprs)
             | ExprKind::HStack(exprs)
             | ExprKind::Maximum(exprs)
             | ExprKind::Minimum(exprs) => {
-                for e in exprs {
-                    e.visit_if(descend);
+                for e in exprs.iter().rev() {
+                    visit(e);
                 }
             }
         }
