@@ -42,10 +42,6 @@ fn nonfinite_conic_data_is_rejected_before_solving() {
     for bound in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let problem = Problem::minimize(x.clone()).subject_to([x.ge(bound)]);
         assert!(matches!(
-            problem.validate(),
-            Err(CvxError::InvalidProblem(_))
-        ));
-        assert!(matches!(
             problem.compile(),
             Err(CvxError::InvalidProblem(_))
         ));
@@ -60,10 +56,12 @@ fn nonfinite_conic_data_is_rejected_before_solving() {
         Problem::minimize(x.clone()).subject_to([(&large + &large).le(1.0)]),
         Problem::minimize(constant(f64::MAX) + constant(f64::MAX)),
     ] {
+        assert!(problem.is_dcp());
         assert!(matches!(
             problem.compile(),
             Err(CvxError::InvalidProblem(_))
         ));
+        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
     }
 }
 
@@ -134,7 +132,7 @@ fn sparse_quadratic_ratio_preserves_the_denominator() -> Result<()> {
 
     let malformed = Problem::minimize(quad_over_lin(&x, &ones(2)));
     assert!(matches!(
-        malformed.validate(),
+        malformed.compile(),
         Err(CvxError::InvalidProblem(_))
     ));
     Ok(())
@@ -254,7 +252,7 @@ fn matrix_duals_follow_column_major_order_across_cone_groups() -> Result<()> {
     let problem = Problem::minimize(sum(&(&x * constant(weights.clone()))) + &t)
         .subject_to([lower.clone()])
         .subject_to([equality.clone()]);
-    problem.validate()?;
+    assert!(problem.is_dcp());
     let compiled: CompiledProblem = problem.compile()?;
     let rows = compiled.constraint_rows(0).unwrap();
     assert_eq!(rows.len(), 4);

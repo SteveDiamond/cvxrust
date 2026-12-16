@@ -664,7 +664,7 @@ fn dense_result_sizes_are_checked_before_evaluation() {
         // The expressions are affine even though their dense results cannot be stored.
         assert!(problem.is_dcp());
         assert!(matches!(
-            problem.validate(),
+            problem.compile(),
             Err(CvxError::InvalidProblem(_))
         ));
     }
@@ -714,7 +714,7 @@ fn sparse_reductions_use_only_stored_entries() -> Result<()> {
     // A variable denominator requires a dense cone formulation.
     let problem = Problem::minimize(quad_over_lin(&x, &variable(())));
     assert!(matches!(
-        problem.validate(),
+        problem.compile(),
         Err(CvxError::InvalidProblem(_))
     ));
     Ok(())
@@ -1157,7 +1157,6 @@ fn test_eval_long_addition_chain() -> Result<()> {
     ] {
         assert!((objective.value(&ctx)?.as_scalar()? - 800.0).abs() < 1e-12);
         let problem = Problem::minimize(objective).subject_to([x.eq(1.0)]);
-        problem.validate()?;
         let solution = problem.solve()?;
         assert_eq!(solution.status, SolveStatus::Optimal);
         assert!((solution.value.unwrap() - 400.0).abs() < 1e-6);

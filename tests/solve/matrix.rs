@@ -31,7 +31,6 @@ fn invalid_domains_cannot_hide_incompatible_products() {
         Problem::minimize(constant(0.0)).subject_to([Constraint::soc(constant(1.0), product)]),
     ] {
         assert!(!problem.is_dcp());
-        assert!(matches!(problem.validate(), Err(CvxError::NotDcp(_))));
         assert!(matches!(problem.compile(), Err(CvxError::NotDcp(_))));
         assert!(matches!(problem.solve(), Err(CvxError::NotDcp(_))));
     }
@@ -55,13 +54,10 @@ fn empty_operands_cannot_hide_oversized_products() -> Result<()> {
     ] {
         let problem = Problem::minimize(sum(&product));
         assert!(matches!(
-            problem.validate(),
-            Err(CvxError::InvalidProblem(_))
-        ));
-        assert!(matches!(
             problem.compile(),
             Err(CvxError::InvalidProblem(_))
         ));
+        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
     }
     Ok(())
 }
@@ -85,13 +81,10 @@ fn empty_products_cannot_hide_oversized_sparse_operands() -> Result<()> {
         let problem = Problem::minimize(sum(&product));
         assert!(!problem.is_dcp());
         assert!(matches!(
-            problem.validate(),
-            Err(CvxError::InvalidProblem(_))
-        ));
-        assert!(matches!(
             problem.compile(),
             Err(CvxError::InvalidProblem(_))
         ));
+        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
     }
     Ok(())
 }

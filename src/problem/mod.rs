@@ -185,12 +185,11 @@ impl Problem {
         &self.constraints
     }
 
-    /// Check if this problem is DCP-compliant.
+    /// Check the DCP rules without compiling the problem.
     ///
-    /// A problem is DCP if:
-    /// - Minimize: objective is convex
-    /// - Maximize: objective is concave
-    /// - All constraints are DCP
+    /// Minimization requires a convex objective and maximization requires a
+    /// concave objective. All constraints must satisfy the DCP rules.
+    /// Use [`Self::compile`] to also check shapes and the resulting numerical data.
     pub fn is_dcp(&self) -> bool {
         let obj_valid = match &self.objective {
             Objective::Minimize(e) => e.is_convex(),
@@ -228,17 +227,6 @@ impl Problem {
         sorted_variables(shapes)
     }
 
-    /// Check shapes, disciplined convex programming rules, and the compiled
-    /// numerical data without running the solver.
-    ///
-    /// The objective must contain one entry. Expressions must be scalars,
-    /// vectors, or matrices. All occurrences of a variable must agree on
-    /// their row and column counts. Use [`Self::compile`] directly to keep
-    /// the validated data for inspection or solving.
-    pub fn validate(&self) -> Result<()> {
-        self.compile().map(drop)
-    }
-
     fn validated_variables(&self) -> Result<Vec<(ExprId, Shape)>> {
         let objective = self.objective.expr();
         validate_scalar(objective, "Objective")?;
@@ -258,16 +246,25 @@ impl Problem {
         Ok(sorted_variables(shapes))
     }
 
-    /// Validate and convert to a conic minimization problem.
+    /// Validate the model and build a conic minimization problem without solving it.
     ///
-    /// The returned data can be inspected or solved repeatedly with different
-    /// settings. Variable sign declarations become elementwise bounds.
-    /// Nonfinite coefficients or objective offsets return [`CvxError::InvalidProblem`].
+    /// The objective must contain one entry. Expressions must be scalars,
+    /// vectors, or matrices. All occurrences of a variable must agree on
+    /// their row and column counts. Sign declarations become elementwise bounds.
+    ///
+    /// Inspect the returned [`CompiledProblem`] or solve it repeatedly with
+    /// different settings. For a single solve, call [`Self::solve`] directly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CvxError::NotDcp`] for DCP violations and [`CvxError::InvalidProblem`]
+    /// for errors such as a nonscalar objective, nonfinite coefficients, or a
+    /// nonfinite objective offset.
     pub fn compile(&self) -> Result<CompiledProblem> {
         CompiledProblem::new(self, self.validated_variables()?)
     }
 
-    /// Solve the problem with default settings.
+    /// Compile and solve the problem with default settings.
     ///
     /// See [`Self::solve_with`] for outcome handling.
     ///

@@ -245,7 +245,7 @@ fn test_variable_shapes_retain_last_occurrence_in_problem_order() {
     );
     assert_eq!(problem.variables(), vec![x_id, y_id]);
     assert!(matches!(
-        problem.validate(),
+        problem.compile(),
         Err(CvxError::InvalidProblem(_))
     ));
 }
@@ -319,28 +319,21 @@ fn test_reductions_reject_unrepresentable_variable_shapes() {
     ] {
         let problem = Problem::minimize(sum(&x));
         assert!(matches!(
-            problem.validate(),
-            Err(CvxError::InvalidProblem(_))
-        ));
-        assert!(matches!(
             problem.compile(),
             Err(CvxError::InvalidProblem(_))
         ));
+        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
     }
 }
 
 #[test]
-fn test_validate_rejects_non_scalar_cone_arguments() {
+fn test_compile_rejects_non_scalar_cone_arguments() {
     let x = variable(3);
     for bound in [variable(0), variable(2), variable((2, 1))] {
         for problem in [
             Problem::minimize(crate::atoms::quad_over_lin(&x, &bound)),
             Problem::minimize(sum(&x)).subject_to([Constraint::soc(bound, x.clone())]),
         ] {
-            assert!(matches!(
-                problem.validate(),
-                Err(CvxError::InvalidProblem(_))
-            ));
             assert!(matches!(
                 problem.compile(),
                 Err(CvxError::InvalidProblem(_))
