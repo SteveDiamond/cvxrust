@@ -128,7 +128,7 @@ impl CanonExpr {
     }
 }
 
-/// Implicit variable bounds and strict domains tracked during canonicalization.
+/// Implicit variable bounds already emitted during canonicalization.
 ///
 /// Create fresh state with [`Self::default`] for each independent problem.
 /// Reuse it across expressions in the same problem, retaining the constraints
@@ -138,7 +138,6 @@ impl CanonExpr {
 pub struct VariableDomains {
     nonneg: HashSet<ExprId>,
     nonpos: HashSet<ExprId>,
-    pub(crate) positive_denominators: Vec<Expr>,
 }
 
 /// Canonicalize an expression using explicit variable domain state.

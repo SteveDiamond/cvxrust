@@ -55,25 +55,41 @@ pub struct Problem {
 
 type VariableShapes = HashMap<ExprId, Shape>;
 
+#[derive(Default)]
+struct ModelData {
+    shapes: VariableShapes,
+    positive_denominators: HashMap<ExprId, Expr>,
+}
+
 fn sorted_variables(shapes: VariableShapes) -> Vec<(ExprId, Shape)> {
     let mut variables: Vec<_> = shapes.into_iter().collect();
     variables.sort_by_key(|(id, _)| id.raw());
     variables
 }
 
-fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<()> {
+fn validate_expression(expr: &Expr, model: &mut ModelData) -> Result<()> {
     let mut validation = Ok(());
     expr.visit_if(&mut |node| {
         if validation.is_err() {
             return false;
         }
+        if let ExprKind::QuadOverLin(_, y) = node.kind() {
+            // Capture the original expression before constant folding can
+            // replace the entire ratio or correct a nearly semidefinite form.
+            if !y.is_constant() {
+                model
+                    .positive_denominators
+                    .entry(y.id())
+                    .or_insert_with(|| y.clone());
+            }
+        }
         if sparse_reduction_input(node).is_some() {
-            validation = validate_sparse_reduction(node, shapes);
+            validation = validate_sparse_reduction(node, model);
             return false;
         }
         validation = match node.kind() {
             ExprKind::Variable(v) => {
-                validate_variable_shape(&v.shape, shapes.insert(node.id(), v.shape.clone()))
+                validate_variable_shape(&v.shape, model.shapes.insert(node.id(), v.shape.clone()))
             }
             ExprKind::Constant(c) => c.shape.validate_storage(),
             ExprKind::MatMul(a, b) => validate_matmul(a, b),
@@ -89,10 +105,10 @@ fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<
     validation
 }
 
-fn validate_sparse_reduction(expr: &Expr, shapes: &mut VariableShapes) -> Result<()> {
+fn validate_sparse_reduction(expr: &Expr, model: &mut ModelData) -> Result<()> {
     if let ExprKind::QuadOverLin(x, y) = expr.kind() {
         validate_scalar(y, "quad_over_lin denominator")?;
-        check_and_collect_shapes(y, shapes)?;
+        validate_expression(y, model)?;
         // A variable denominator requires a dense cone formulation.
         if evaluate_constant(y).is_none() {
             return x.try_shape()?.validate_storage();
@@ -227,23 +243,23 @@ impl Problem {
         sorted_variables(shapes)
     }
 
-    fn validated_variables(&self) -> Result<Vec<(ExprId, Shape)>> {
+    fn validate_model(&self) -> Result<ModelData> {
         let objective = self.objective.expr();
         validate_scalar(objective, "Objective")?;
-        let mut shapes = VariableShapes::new();
-        check_and_collect_shapes(objective, &mut shapes)?;
+        let mut model = ModelData::default();
+        validate_expression(objective, &mut model)?;
         for constraint in &self.constraints {
             if let ConstraintKind::SecondOrder { t, .. } = constraint.kind() {
                 validate_scalar(t, "Second-order cone bound")?;
             }
             for expr in constraint.expressions() {
-                check_and_collect_shapes(expr, &mut shapes)?;
+                validate_expression(expr, &mut model)?;
             }
         }
         if !self.is_dcp() {
             return Err(CvxError::NotDcp(self.dcp_violation_message()));
         }
-        Ok(sorted_variables(shapes))
+        Ok(model)
     }
 
     /// Validate the model and build a conic minimization problem without solving it.
@@ -261,7 +277,7 @@ impl Problem {
     /// for errors such as a nonscalar objective, nonfinite coefficients, or a
     /// nonfinite objective offset.
     pub fn compile(&self) -> Result<CompiledProblem> {
-        CompiledProblem::new(self, self.validated_variables()?)
+        CompiledProblem::new(self, self.validate_model()?)
     }
 
     /// Compile and solve the problem with default settings.

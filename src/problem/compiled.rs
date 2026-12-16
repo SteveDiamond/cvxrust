@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use nalgebra_sparse::CscMatrix;
 
-use super::{Cone, Objective, Problem, finish_solution};
+use super::{Cone, ModelData, Objective, Problem, finish_solution, sorted_variables};
 use crate::canon::constraints::canonicalize_constraint;
 use crate::canon::{ConeConstraint, LinExpr, VariableDomains, canonicalize};
 use crate::constraints::{ConstraintId, ConstraintKind};
@@ -44,7 +44,8 @@ struct DualRecovery {
 }
 
 impl CompiledProblem {
-    pub(super) fn new(problem: &Problem, mut variables: Vec<(ExprId, Shape)>) -> Result<Self> {
+    pub(super) fn new(problem: &Problem, model: ModelData) -> Result<Self> {
+        let mut variables = sorted_variables(model.shapes);
         let original_count = variables.len();
         let objective = match &problem.objective {
             Objective::Minimize(e) => e.clone(),
@@ -110,7 +111,7 @@ impl CompiledProblem {
             objective: problem.objective.clone(),
             data,
             constraints,
-            positive_denominators: domains.positive_denominators,
+            positive_denominators: model.positive_denominators.into_values().collect(),
             token: Arc::new(()),
         })
     }

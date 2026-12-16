@@ -153,9 +153,6 @@ impl CanonContext<'_> {
             self.constraints.push(ConeConstraint::Zero {
                 a: LinExpr::scalar(1.0),
             });
-        } else if y.has_variables() {
-            // Check the original denominator even if its coefficients cancel.
-            self.domains.positive_denominators.push(y.clone());
         }
         let (_, t) = self.new_nonneg_aux_var(Shape::scalar());
 

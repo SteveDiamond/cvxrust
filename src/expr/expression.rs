@@ -232,7 +232,7 @@ impl Expr {
         }))
     }
 
-    pub(crate) fn has_variables(&self) -> bool {
+    pub(super) fn has_variables(&self) -> bool {
         self.0.has_variables
     }
 

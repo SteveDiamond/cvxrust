@@ -155,6 +155,36 @@ fn quadratic_ratios_check_optimal_points_against_the_original_domain() -> Result
 }
 
 #[test]
+fn quadratic_ratios_check_denominators_before_semidefinite_correction() -> Result<()> {
+    // The correction drops a tiny negative eigenvalue. The original form still
+    // evaluates to -1, so the original denominator is zero.
+    let p = constant(DMatrix::from_vec(
+        2,
+        2,
+        vec![1.0, 0.0, 0.0, -2.0_f64.powi(-54)],
+    ));
+    let y = constant(1.0) + quad_form(&constant(vec![0.0, 2.0_f64.powi(27)]), &p);
+    let x = variable(());
+    for numerator in [
+        x.clone(),
+        constant(1.0),
+        constant(nalgebra_sparse::CscMatrix::identity(2)),
+    ] {
+        let ratio = quad_over_lin(&numerator, &y);
+        for problem in [
+            Problem::minimize(ratio.clone()).subject_to([x.eq(1.0)]),
+            Problem::minimize(constant(1.0)).subject_to([x.eq(1.0), ratio.le(3.0)]),
+        ] {
+            assert!(matches!(
+                problem.compile()?.solve(),
+                Err(CvxError::SolverError(_))
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn exact_vector_norms_preserve_the_square_root_domain() {
     let k = 12_345.0;
     let m = 15_000_001.0;
