@@ -41,6 +41,20 @@ fn long_constant_bound_folds_before_solving() -> Result<()> {
 }
 
 #[test]
+fn folded_constraint_checks_deep_denominators_without_recursion() -> Result<()> {
+    let x = variable(());
+    let y = (0..1000).fold(constant(-2.0), |value, _| sum(&abs(&value)));
+    let ratio = quad_over_lin(&constant(2.0), &y);
+    let solution = Problem::minimize(x.clone())
+        .subject_to([x.ge(ratio)])
+        .solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    assert_abs_diff_eq!(solution.value.unwrap(), 2.0, epsilon = 1e-7);
+    assert_abs_diff_eq!(y.value(&solution)?.as_scalar()?, 2.0, epsilon = 1e-12);
+    Ok(())
+}
+
+#[test]
 fn constant_objectives_preserve_offsets_and_sense() {
     let scalar = constant(2.0);
     let vector = constant(vec![1.0, -2.0]);

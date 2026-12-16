@@ -55,7 +55,6 @@ fn check_shape(array: &Array, expected: &Shape) -> crate::Result<()> {
     Ok(())
 }
 
-// Keep operand and shape temporaries out of the recursive dispatcher's stack frame.
 fn eval_binary(
     a: &Expr,
     b: &Expr,
@@ -67,56 +66,76 @@ fn eval_binary(
     op(av, &a.try_shape()?, bv, &b.try_shape()?)
 }
 
-// Keep arithmetic chains off the call stack without regrouping operations.
-fn eval_arithmetic<E: Evaluable>(mut expr: &Expr, ctx: &E) -> crate::Result<Array> {
-    type Binary = fn(Array, &Shape, Array, &Shape) -> crate::Result<Array>;
-    enum Pending<'a> {
-        Right(&'a Expr, Binary),
-        Combine(Array, Shape, Binary),
-        Neg,
+// Keep pending operations on the heap. Apply each atom after evaluating its
+// operands from left to right, preserving the original grouping.
+fn eval_expression<E: Evaluable>(expr: &Expr, ctx: &E) -> crate::Result<Array> {
+    enum Step<'a> {
+        Visit(&'a Expr, bool),
+        Apply(&'a Expr, usize),
+    }
+    use Step::{Apply, Visit};
+
+    // Carry the broadcast shape through arithmetic chains. Inferring it from
+    // scratch at every addition would make long sums quadratic.
+    struct Operand {
+        value: Array,
+        shape: Option<Shape>,
     }
 
-    let mut pending = Vec::new();
-    'visit: loop {
-        match expr.kind() {
-            ExprKind::Add(left, right) => {
-                pending.push(Pending::Right(right, eval_add));
-                expr = left;
-                continue;
-            }
-            ExprKind::Mul(left, right) => {
-                pending.push(Pending::Right(right, eval_mul));
-                expr = left;
-                continue;
-            }
-            ExprKind::Neg(child) => {
-                pending.push(Pending::Neg);
-                expr = child;
-                continue;
-            }
-            _ => {}
-        }
-        let mut value = expr.value(ctx)?;
-        let mut shape = expr.try_shape()?;
-        if matches!(value, Array::Sparse(_)) {
-            shape.validate_storage()?;
-        }
-        while let Some(step) = pending.pop() {
-            match step {
-                Pending::Right(right, op) => {
-                    pending.push(Pending::Combine(value, shape, op));
-                    expr = right;
-                    continue 'visit;
+    let mut pending = vec![Visit(expr, false)];
+    let mut results = Vec::<Operand>::new();
+    while let Some(step) = pending.pop() {
+        let operand = match step {
+            Visit(expr, needs_dense) => {
+                let Some(value) = expr.leaf_value(ctx)? else {
+                    expr.validate_result_storage()?;
+                    pending.push(Apply(expr, results.len()));
+                    let dense = constant::reduction_input(expr).is_none();
+                    expr.kind()
+                        .for_each_child_rev(|child| pending.push(Visit(child, dense)));
+                    continue;
+                };
+                if needs_dense && matches!(value, Array::Sparse(_)) {
+                    value.shape().validate_storage()?;
                 }
-                Pending::Combine(left, left_shape, op) => {
-                    value = op(left, &left_shape, value, &shape)?;
-                    shape = left_shape.try_broadcast(&shape)?;
-                }
-                Pending::Neg => value = eval_neg(value),
+                Operand { value, shape: None }
             }
-        }
-        return Ok(value);
+            Apply(expr, start) => {
+                let mut operands = results.drain(start..);
+                let mut next = || operands.next().expect("operand was evaluated");
+                match expr.kind() {
+                    ExprKind::Add(a, b) | ExprKind::Mul(a, b) => {
+                        let left = next();
+                        let right = next();
+                        let left_shape = left.shape.map_or_else(|| a.try_shape(), Ok)?;
+                        let right_shape = right.shape.map_or_else(|| b.try_shape(), Ok)?;
+                        let op = if matches!(expr.kind(), ExprKind::Add(..)) {
+                            eval_add
+                        } else {
+                            eval_mul
+                        };
+                        Operand {
+                            value: op(left.value, &left_shape, right.value, &right_shape)?,
+                            shape: Some(left_shape.try_broadcast(&right_shape)?),
+                        }
+                    }
+                    ExprKind::Neg(_) => {
+                        let child = next();
+                        Operand {
+                            value: eval_neg(child.value),
+                            shape: child.shape,
+                        }
+                    }
+                    _ => Operand {
+                        value: expr.eval_with(|_| Ok(next().value))?,
+                        shape: None,
+                    },
+                }
+            }
+        };
+        results.push(operand);
     }
+    Ok(results.pop().expect("root was evaluated").value)
 }
 
 impl Expr {
@@ -164,6 +183,13 @@ impl Expr {
     /// # }
     /// ```
     pub fn value<E: Evaluable>(&self, ctx: &E) -> crate::Result<Array> {
+        match self.leaf_value(ctx)? {
+            Some(value) => Ok(value),
+            None => eval_expression(self, ctx),
+        }
+    }
+
+    fn leaf_value<E: Evaluable>(&self, ctx: &E) -> crate::Result<Option<Array>> {
         if let ExprKind::Variable(v) = self.kind() {
             let value = ctx.primal(self.id()).ok_or_else(|| {
                 let name = v
@@ -173,16 +199,9 @@ impl Expr {
                 crate::CvxError::InvalidProblem(format!("Missing value for variable {name}"))
             })?;
             check_shape(value, &v.shape)?;
-            return Ok(value.clone());
+            return Ok(Some(value.clone()));
         }
-        if matches!(
-            self.kind(),
-            ExprKind::Add(..) | ExprKind::Mul(..) | ExprKind::Neg(_)
-        ) {
-            return eval_arithmetic(self, ctx);
-        }
-        self.validate_result_storage()?;
-        self.eval_with(|child| child.value(ctx))
+        Ok(self.constant_value().cloned())
     }
 
     /// Evaluate one node using the supplied operand values.
