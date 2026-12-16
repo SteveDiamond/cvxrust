@@ -9,10 +9,13 @@ SPDX-License-Identifier: Apache-2.0
 //! - Matrix stuffing to convert canonicalized problems to solver format
 //! - Clarabel solver integration
 
-pub mod clarabel;
+mod clarabel;
 mod solution;
-pub mod stuffing;
+mod stuffing;
 
-pub use self::clarabel::{Settings, solve};
+pub use self::clarabel::Settings;
+pub(crate) use self::clarabel::solve;
+pub(crate) use solution::unpack_array;
 pub use solution::{Solution, SolveStatus};
-pub use stuffing::{ConeDims, StuffedProblem, VariableMap, stuff_problem};
+pub use stuffing::Cone;
+pub(crate) use stuffing::{StuffedProblem, stuff_problem};

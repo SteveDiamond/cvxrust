@@ -17,78 +17,61 @@ use crate::canon::{ConeConstraint, LinExpr, QuadExpr};
 use crate::expr::{ExprId, Shape};
 use crate::sparse::{csc_from_triplets, csc_scale};
 
-/// Cone dimensions for Clarabel.
-#[derive(Debug, Clone, Default)]
-pub struct ConeDims {
-    /// Number of zero cone (equality) constraints.
-    pub zero: usize,
-    /// Number of nonnegative cone constraints.
-    pub nonneg: usize,
-    /// Second-order cone dimensions (each entry is the cone dimension).
-    pub soc: Vec<usize>,
-    /// Number of exponential cones (each is 3D).
-    pub exp: usize,
-    /// Power cone `alpha` values (each cone is 3D with its own `alpha`).
-    pub power: Vec<f64>,
+/// A cone block in the order of the rows of `A x + s = b`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Cone {
+    /// Equality constraints, with the given dimension.
+    Zero(usize),
+    /// Nonnegative orthant, with the given dimension.
+    Nonnegative(usize),
+    /// Second-order cone, including the leading scalar in its dimension.
+    SecondOrder(usize),
+    /// Three-dimensional exponential cone.
+    Exponential,
+    /// Three-dimensional power cone, with its exponent `alpha`.
+    Power(f64),
 }
 
-impl ConeDims {
-    /// Total number of constraint rows.
-    pub fn total(&self) -> usize {
-        self.zero
-            + self.nonneg
-            + self.soc.iter().sum::<usize>()
-            + (self.exp * 3)
-            + (self.power.len() * 3)
+impl Cone {
+    fn dimension(&self) -> usize {
+        match self {
+            Self::Zero(n) | Self::Nonnegative(n) | Self::SecondOrder(n) => *n,
+            Self::Exponential | Self::Power(_) => 3,
+        }
     }
 }
 
-/// Mapping from variable IDs to column indices in the optimization variable.
-#[derive(Debug, Clone)]
-pub struct VariableMap {
-    /// Map from variable ID to `(start_col, size)`.
-    pub id_to_col: HashMap<ExprId, (usize, usize)>,
-    /// Original variable shapes, used when unpacking solver results.
-    pub id_to_shape: HashMap<ExprId, Shape>,
-    /// Total number of optimization variables.
-    pub total_vars: usize,
+/// Positions in the column-major primal vector.
+#[derive(Debug)]
+pub(crate) struct VariableMap {
+    pub positions: HashMap<ExprId, (usize, Shape)>,
+    total_vars: usize,
 }
 
 impl VariableMap {
-    /// Create from a list of `(variable_id, shape)` pairs.
     pub fn from_vars(vars: &[(ExprId, Shape)]) -> Self {
-        let mut id_to_col = HashMap::new();
-        let mut id_to_shape = HashMap::new();
-        let mut offset = 0;
-
-        for (var_id, shape) in vars {
-            let size = shape.size();
-            id_to_col.insert(*var_id, (offset, size));
-            id_to_shape.insert(*var_id, shape.clone());
-            offset += size;
+        let mut positions = HashMap::with_capacity(vars.len());
+        let mut total_vars = 0;
+        for (id, shape) in vars {
+            positions.insert(*id, (total_vars, shape.clone()));
+            total_vars += shape.size();
         }
-
-        VariableMap {
-            id_to_col,
-            id_to_shape,
-            total_vars: offset,
+        Self {
+            positions,
+            total_vars,
         }
     }
 
-    /// Get the column range for a variable.
-    pub fn get(&self, var_id: ExprId) -> Option<(usize, usize)> {
-        self.id_to_col.get(&var_id).copied()
-    }
-
-    /// Get the original shape for a variable.
-    pub fn shape(&self, var_id: ExprId) -> Option<&Shape> {
-        self.id_to_shape.get(&var_id)
+    pub fn get(&self, id: ExprId) -> Option<(usize, usize)> {
+        self.positions
+            .get(&id)
+            .map(|(start, shape)| (*start, shape.size()))
     }
 }
 
 /// Stuffed problem ready for Clarabel.
 #[derive(Debug)]
-pub struct StuffedProblem {
+pub(crate) struct StuffedProblem {
     /// Quadratic cost matrix `P` (`n x n`, symmetric).
     pub p: CscMatrix<f64>,
     /// Linear cost vector `q` of length `n`.
@@ -97,8 +80,8 @@ pub struct StuffedProblem {
     pub a: CscMatrix<f64>,
     /// Constraint vector `b` of length `m`.
     pub b: Vec<f64>,
-    /// Cone dimensions.
-    pub cone_dims: ConeDims,
+    /// Cone blocks in solver row order.
+    pub cones: Vec<Cone>,
     /// Solver row ranges for input cone constraints, in their original order.
     pub constraint_rows: Vec<Range<usize>>,
     /// Variable mapping for solution recovery.
@@ -108,7 +91,7 @@ pub struct StuffedProblem {
 }
 
 /// Build the stuffed problem from canonicalized components.
-pub fn stuff_problem(
+pub(crate) fn stuff_problem(
     objective: &QuadExpr,
     constraints: &[ConeConstraint],
     variables: &[(ExprId, Shape)],
@@ -119,14 +102,14 @@ pub fn stuff_problem(
     let (p, q) = stuff_objective(objective, &var_map);
 
     // Build constraints: A matrix, b vector, cone dims
-    let (a, b, cone_dims, constraint_rows) = stuff_constraints(constraints, &var_map);
+    let (a, b, cones, constraint_rows) = stuff_constraints(constraints, &var_map);
 
     StuffedProblem {
         p,
         q,
         a,
         b,
-        cone_dims,
+        cones,
         constraint_rows,
         var_map,
         objective_offset: objective.constant,
@@ -190,7 +173,7 @@ fn stuff_objective(objective: &QuadExpr, var_map: &VariableMap) -> (CscMatrix<f6
 fn stuff_constraints(
     constraints: &[ConeConstraint],
     var_map: &VariableMap,
-) -> (CscMatrix<f64>, Vec<f64>, ConeDims, Vec<Range<usize>>) {
+) -> (CscMatrix<f64>, Vec<f64>, Vec<Cone>, Vec<Range<usize>>) {
     // Separate constraints by type
     let mut zeros = Vec::new();
     let mut nonnegs = Vec::new();
@@ -202,7 +185,7 @@ fn stuff_constraints(
         match c {
             ConeConstraint::Zero { a } => zeros.push((idx, a)),
             ConeConstraint::NonNeg { a } => nonnegs.push((idx, a)),
-            ConeConstraint::SOC { t, x } => socs.push((idx, t, x)),
+            ConeConstraint::Soc { t, x } => socs.push((idx, t, x)),
             ConeConstraint::ExpCone { x, y, z } => exps.push((idx, x, y, z)),
             ConeConstraint::PowerCone { x, y, z, alpha } => powers.push((idx, x, y, z, *alpha)),
         }
@@ -211,21 +194,20 @@ fn stuff_constraints(
     // Calculate dimensions
     let zero_rows: usize = zeros.iter().map(|(_, e)| e.size()).sum();
     let nonneg_rows: usize = nonnegs.iter().map(|(_, e)| e.size()).sum();
-    let soc_dims: Vec<usize> = socs.iter().map(|(_, t, x)| t.size() + x.size()).collect();
-    let soc_rows: usize = soc_dims.iter().sum();
-    let exp_rows = exps.len() * 3; // Each exp cone is 3D (x, y, z)
-    let power_alphas: Vec<f64> = powers.iter().map(|(_, _, _, _, alpha)| *alpha).collect();
-    let power_rows = powers.len() * 3; // Each power cone is 3D (x, y, z)
-
-    let total_rows = zero_rows + nonneg_rows + soc_rows + exp_rows + power_rows;
-
-    let cone_dims = ConeDims {
-        zero: zero_rows,
-        nonneg: nonneg_rows,
-        soc: soc_dims,
-        exp: exps.len(),
-        power: power_alphas,
-    };
+    let mut cones = Vec::new();
+    if zero_rows != 0 {
+        cones.push(Cone::Zero(zero_rows));
+    }
+    if nonneg_rows != 0 {
+        cones.push(Cone::Nonnegative(nonneg_rows));
+    }
+    cones.extend(
+        socs.iter()
+            .map(|(_, t, x)| Cone::SecondOrder(t.size() + x.size())),
+    );
+    cones.extend(std::iter::repeat_n(Cone::Exponential, exps.len()));
+    cones.extend(powers.iter().map(|(_, _, _, _, alpha)| Cone::Power(*alpha)));
+    let total_rows = cones.iter().map(Cone::dimension).sum();
 
     let mut assembly = ConstraintAssembly::new(var_map, total_rows, constraints.len());
 
@@ -250,7 +232,7 @@ fn stuff_constraints(
     }
 
     let (a, b, constraint_rows) = assembly.finish();
-    (a, b, cone_dims, constraint_rows)
+    (a, b, cones, constraint_rows)
 }
 
 /// Shared matrix buffers and row accounting for cone constraint assembly.
@@ -351,7 +333,7 @@ mod tests {
             ConeConstraint::NonNeg {
                 a: shifted_x.clone(),
             },
-            ConeConstraint::SOC {
+            ConeConstraint::Soc {
                 t: t.add(&LinExpr::scalar(1.0)),
                 x,
             },
@@ -390,11 +372,16 @@ mod tests {
             stuffed.constraint_rows,
             vec![22..25, 6..12, 12..19, 19..22, 0..6, 12..12]
         );
-        assert_eq!(stuffed.cone_dims.zero, 6);
-        assert_eq!(stuffed.cone_dims.nonneg, 6);
-        assert_eq!(stuffed.cone_dims.soc, vec![7]);
-        assert_eq!(stuffed.cone_dims.exp, 1);
-        assert_eq!(stuffed.cone_dims.power, vec![0.5]);
+        assert_eq!(
+            stuffed.cones,
+            vec![
+                Cone::Zero(6),
+                Cone::Nonnegative(6),
+                Cone::SecondOrder(7),
+                Cone::Exponential,
+                Cone::Power(0.5)
+            ]
+        );
         for (rows, expected_slack) in stuffed.constraint_rows.iter().zip(expected) {
             assert_eq!(&slack[rows.clone()], *expected_slack);
         }
@@ -413,7 +400,7 @@ mod tests {
             ConeConstraint::NonNeg {
                 a: LinExpr::constant(DMatrix::from_column_slice(2, 2, &[11.0, 12.0, 13.0, 14.0])),
             },
-            ConeConstraint::SOC {
+            ConeConstraint::Soc {
                 t: LinExpr::scalar(21.0),
                 x: LinExpr::constant(DMatrix::from_column_slice(2, 1, &[22.0, 23.0])),
             },
@@ -432,7 +419,7 @@ mod tests {
             ConeConstraint::NonNeg {
                 a: LinExpr::scalar(61.0),
             },
-            ConeConstraint::SOC {
+            ConeConstraint::Soc {
                 t: LinExpr::scalar(71.0),
                 x: LinExpr::constant(DMatrix::from_column_slice(3, 1, &[72.0, 73.0, 74.0])),
             },
@@ -446,7 +433,7 @@ mod tests {
             let expected: Vec<f64> = match constraint {
                 ConeConstraint::Zero { a } => a.constant.iter().map(|value| -value).collect(),
                 ConeConstraint::NonNeg { a } => a.constant.iter().copied().collect(),
-                ConeConstraint::SOC { t, x } => t
+                ConeConstraint::Soc { t, x } => t
                     .constant
                     .iter()
                     .chain(x.constant.iter())
@@ -488,27 +475,20 @@ mod tests {
     }
 
     #[test]
-    fn test_cone_dims() {
-        let dims = ConeDims {
-            zero: 2,
-            nonneg: 3,
-            soc: vec![4, 5],
-            exp: 0,
-            power: vec![],
-        };
-        assert_eq!(dims.total(), 14);
-    }
-
-    #[test]
-    fn test_cone_dims_with_exp_power() {
-        let dims = ConeDims {
-            zero: 2,
-            nonneg: 3,
-            soc: vec![4, 5],
-            exp: 2,                // 2 exp cones = 6 rows
-            power: vec![0.5, 0.7], // 2 power cones = 6 rows
-        };
-        // 2 + 3 + 4 + 5 + 6 + 6 = 26
-        assert_eq!(dims.total(), 26);
+    fn test_cone_dimensions() {
+        let mut cones = vec![
+            Cone::Zero(2),
+            Cone::Nonnegative(3),
+            Cone::SecondOrder(4),
+            Cone::SecondOrder(5),
+        ];
+        assert_eq!(cones.iter().map(Cone::dimension).sum::<usize>(), 14);
+        cones.extend([
+            Cone::Exponential,
+            Cone::Exponential,
+            Cone::Power(0.5),
+            Cone::Power(0.7),
+        ]);
+        assert_eq!(cones.iter().map(Cone::dimension).sum::<usize>(), 26);
     }
 }
