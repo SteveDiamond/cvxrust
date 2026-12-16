@@ -76,6 +76,20 @@ fn constant_objectives_preserve_offsets_and_sense() {
 }
 
 #[test]
+fn selected_constants_retain_domain_checks_after_discarding_overflow() {
+    let overflow = sum_squares(&constant(f64::MAX));
+    let select = |value| index(&vstack(vec![overflow.clone(), constant(value)]), 1);
+    let ratio = quad_over_lin(&constant(0.0), &select(0.0));
+    assert_infeasible(Problem::minimize(ratio.clone()));
+    assert_infeasible(Problem::minimize(constant(1.0)).subject_to([ratio.le(1.0)]));
+    assert_constant_solution(&Problem::maximize(norm1(&select(2.0))), 2.0);
+
+    // Discarding an entry must still enforce its mathematical domain.
+    let invalid = index(&vstack(vec![log(&constant(-1.0)), constant(2.0)]), 1);
+    assert_infeasible(Problem::minimize(invalid));
+}
+
+#[test]
 fn exact_vector_norms_preserve_the_square_root_domain() {
     let k = 12_345.0;
     let m = 15_000_001.0;

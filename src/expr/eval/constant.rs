@@ -38,39 +38,20 @@ pub(crate) fn sparse_reduction_input(expr: &Expr) -> Option<&Array> {
 /// Keep overflowing reductions scalar. Indexing may discard them before we
 /// check the final conic data for nonfinite entries.
 pub(crate) fn evaluate_for_canonicalization(expr: &Expr) -> Option<ConstantEvaluation> {
-    let Some(input) = reduction_input(expr) else {
-        return evaluate_constant(expr);
-    };
-    if expr.has_variables() {
-        return None;
-    }
-
-    let mut values = Vec::new();
-    let mut invalid = false;
-    if let Some(value) = input.constant_value() {
-        values.push(value.clone());
-    } else {
-        match evaluate_constant(input)? {
-            ConstantEvaluation::Value(value) => values.push(value),
-            ConstantEvaluation::InvalidDomain => invalid = true,
-        }
-    }
-    if let ExprKind::QuadOverLin(_, y) = expr.kind() {
-        match evaluate_constant(y)? {
-            ConstantEvaluation::Value(value) => values.push(value),
-            ConstantEvaluation::InvalidDomain => invalid = true,
-        }
-    }
-    fold_node(expr, values, invalid)
+    fold_constant(expr, reduction_input(expr).is_some())
 }
 
 /// Return None for variable-dependent or unsupported numerical expressions.
 pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
+    fold_constant(expr, false)
+}
+
+fn fold_constant(expr: &Expr, allow_nonfinite: bool) -> Option<ConstantEvaluation> {
     use ConstantEvaluation::{InvalidDomain, Value};
 
     enum Step<'a> {
-        Visit(&'a Expr),
-        Fold(&'a Expr, usize),
+        Visit(&'a Expr, bool),
+        Fold(&'a Expr, usize, bool),
     }
     use Step::{Fold, Visit};
 
@@ -86,12 +67,12 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
 
     // Keep pending operations on the heap. Fold in operand order so domain
     // errors and nonfinite intermediate results retain their usual meaning.
-    let mut pending = vec![Visit(expr)];
+    let mut pending = vec![Visit(expr, allow_nonfinite)];
     let mut results = Vec::new();
     while let Some(step) = pending.pop() {
-        let expr = match step {
-            Visit(expr) => expr,
-            Fold(expr, start) => {
+        let (expr, allow_nonfinite) = match step {
+            Visit(expr, allow) => (expr, allow),
+            Fold(expr, start, allow) => {
                 let mut operands = Vec::with_capacity(results.len() - start);
                 let mut invalid = false;
                 for child in results.drain(start..) {
@@ -101,7 +82,8 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
                     }
                 }
                 let result = fold_node(expr, operands, invalid)?;
-                if matches!(&result, Value(value) if !all_entries(value, f64::is_finite)) {
+                if !allow && matches!(&result, Value(value) if !all_entries(value, f64::is_finite))
+                {
                     return None;
                 }
                 results.push(result);
@@ -112,9 +94,41 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
             return None;
         }
         expr.validate_result_storage().ok()?;
-        pending.push(Fold(expr, results.len()));
+        pending.push(Fold(expr, results.len(), allow_nonfinite));
+
+        // A reduction can consume a literal directly, including sparse data.
+        // Its denominator, if any, still needs a finite value and a domain check.
+        if allow_nonfinite {
+            if let Some(value) = reduction_input(expr).and_then(Expr::constant_value) {
+                results.push(Value(value.clone()));
+                if let ExprKind::QuadOverLin(_, y) = expr.kind() {
+                    pending.push(Visit(y, false));
+                }
+                continue;
+            }
+        }
+
+        // Let indexing discard nonfinite entries through affine operations.
+        // Domain violations always propagate, even from an unselected entry.
+        let allow_child = match expr.kind() {
+            ExprKind::Index(..) => true,
+            ExprKind::Neg(_)
+            | ExprKind::Add(..)
+            | ExprKind::Mul(..)
+            | ExprKind::MatMul(..)
+            | ExprKind::Sum(..)
+            | ExprKind::Cumsum(..)
+            | ExprKind::Trace(_)
+            | ExprKind::VStack(_)
+            | ExprKind::HStack(_)
+            | ExprKind::Transpose(_)
+            | ExprKind::Reshape(..)
+            | ExprKind::Promote(..)
+            | ExprKind::Diag(_) => allow_nonfinite,
+            _ => false,
+        };
         expr.kind()
-            .for_each_child_rev(|child| pending.push(Visit(child)));
+            .for_each_child_rev(|child| pending.push(Visit(child, allow_child)));
     }
     results.pop()
 }
