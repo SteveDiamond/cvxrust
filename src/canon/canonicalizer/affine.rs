@@ -498,3 +498,106 @@ fn scalar_constant_value(expr: &Expr) -> Option<f64> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::canon::{VariableDomains, canonicalize};
+    use crate::prelude::*;
+    use crate::problem::tests::{assert_infeasible, solve};
+    use nalgebra::DMatrix;
+
+    #[test]
+    fn constant_products_preserve_shapes_and_domains() {
+        let x = variable(());
+        let nonnegative = x.with_variable_data(|v| v.nonneg = true);
+        for zero in [0.0 * &nonnegative, quad_form(&nonnegative, &constant(0.0))] {
+            for (left_shape, right_shape, expected) in [
+                (Shape::vector(2), Shape::matrix(2, 1), 5.0),
+                (Shape::matrix(2, 1), Shape::vector(2), 5.0),
+                (Shape::vector(2), Shape::vector(2), 5.0),
+                (Shape::matrix(2, 1), Shape::matrix(2, 1), 5.0),
+                (Shape::matrix(1, 2), Shape::matrix(1, 2), 5.0),
+                (Shape::scalar(), Shape::scalar(), 2.0),
+            ] {
+                let a = promote(&zero, left_shape) + constant(1.0);
+                let b = if right_shape.is_scalar() {
+                    &zero + constant(2.0)
+                } else {
+                    reshape(&constant(vec![2.0, 3.0]), right_shape)
+                };
+                for product in [&a * &b, &b * &a] {
+                    let objective = if product.shape().is_vector() {
+                        sum(&diag(&product))
+                    } else {
+                        sum(&product)
+                    };
+                    solve(
+                        &Problem::minimize(objective.clone()).subject_to([x.eq(1.0)]),
+                        expected,
+                    );
+                    let canonical = canonicalize(&product, false, &mut VariableDomains::default());
+                    assert_eq!(canonical.expr.as_linear().shape, product.shape());
+                    let infeasible = Problem::minimize(objective).subject_to([x.le(-1.0)]);
+                    assert_infeasible(infeasible);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn linear_products_preserve_vector_shape() {
+        let x = variable((2, 1));
+        let coefficients = reshape(&constant(vec![2.0, 3.0]), 2);
+        let scalar = promote(&constant(2.0), 2);
+        let column = constant(DMatrix::from_vec(2, 1, vec![2.0, 3.0]));
+        for (product, expected) in [
+            (&scalar * &column, 10.0),
+            (&column * &scalar, 10.0),
+            (&coefficients * &x, 5.0),
+            (&x * &coefficients, 5.0),
+        ] {
+            assert_eq!(product.shape(), Shape::vector(2));
+            solve(
+                &Problem::minimize(sum(&diag(&product))).subject_to([x.eq(1.0)]),
+                expected,
+            );
+            let canonical = canonicalize(&product, false, &mut VariableDomains::default());
+            assert_eq!(canonical.expr.as_linear().shape, product.shape());
+        }
+    }
+
+    #[test]
+    fn cumulative_constant_multipliers_preserve_values_and_domains() {
+        let x = variable(());
+        let zero = quad_form(&x.with_variable_data(|v| v.nonneg = true), &constant(0.0));
+        let y = variable(2);
+        let matrix = variable((2, 2));
+        let coefficients = cumsum(&(&zero + constant(vec![1.0, 2.0])));
+        let matrix_constant = &zero + constant(DMatrix::from_vec(2, 2, vec![1.0, 2.0, 3.0, 4.0]));
+        let row_sums = cumsum(&matrix_constant);
+        let column_sums = cumsum_axis(&matrix_constant, 1);
+        for (objective, expected) in [
+            (cumsum(&(&zero + constant(2.0))) * &x, 6.0),
+            (sum(&(&coefficients * &y)), 4.0),
+            (sum(&(&y * &coefficients)), 4.0),
+            (matmul(&transpose(&coefficients), &y), 4.0),
+            (matmul(&transpose(&y), &coefficients), 4.0),
+            (sum(&(cumsum(&coefficients) * &y)), 5.0),
+            (sum(&(&row_sums * &matrix)), 14.0),
+            (sum(&matmul(&row_sums, &y)), 14.0),
+            (sum(&(&column_sums * &matrix)), 13.0),
+        ] {
+            solve(
+                &Problem::minimize(objective.clone()).subject_to([
+                    x.eq(3.0),
+                    y.eq(1.0),
+                    matrix.eq(1.0),
+                ]),
+                expected,
+            );
+            let infeasible =
+                Problem::minimize(objective).subject_to([x.le(-1.0), y.eq(1.0), matrix.eq(1.0)]);
+            assert_infeasible(infeasible);
+        }
+    }
+}

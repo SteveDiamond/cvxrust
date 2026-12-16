@@ -8,7 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 mod compiled;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::HashMap;
 

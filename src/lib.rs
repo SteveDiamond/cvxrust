@@ -93,9 +93,6 @@ mod problem;
 mod solver;
 mod sparse;
 
-#[cfg(test)]
-mod internal_tests;
-
 pub use atoms::{
     abs, cumsum, cumsum_axis, diag, dot, entropy, exp, flatten, hstack, index, index_col, log,
     matmul, maximum, minimum, neg_part, norm, norm_fro, norm_inf, norm1, norm2, pos, power,
