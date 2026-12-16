@@ -103,11 +103,19 @@ fn indexing_can_discard_overflowing_sparse_reductions() -> Result<()> {
             Err(CvxError::InvalidProblem(_))
         ));
         let second = index(&vstack(vec![reduced, constant(2.0)]), 1);
+        assert_eq!(second.curvature(), Curvature::Constant);
         let compiled = Problem::minimize(second.clone()).compile()?;
         assert_abs_diff_eq!(compiled.objective_offset(), 2.0);
         let solution = compiled.solve()?;
         assert_eq!(solution.status, SolveStatus::Optimal);
         assert_abs_diff_eq!(second.value(&solution)?.as_scalar()?, 2.0);
+        let y = variable(());
+        let solution = Problem::maximize(second.clone())
+            .subject_to([y.eq(second)])
+            .solve()?;
+        assert_eq!(solution.status, SolveStatus::Optimal);
+        assert_abs_diff_eq!(solution.value.unwrap(), 2.0, epsilon = 1e-8);
+        assert_abs_diff_eq!(y.value(&solution)?.as_scalar()?, 2.0, epsilon = 1e-8);
     }
     Ok(())
 }

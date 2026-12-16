@@ -11,7 +11,7 @@ SPDX-License-Identifier: Apache-2.0
 use crate::dcp::sign::Sign;
 #[cfg(test)]
 use crate::expr::Array;
-use crate::expr::eval::evaluate_constant;
+use crate::expr::eval::evaluate_for_canonicalization;
 use crate::expr::power::PowerKind;
 use crate::expr::semidefinite::{self, Definiteness};
 use crate::expr::{Expr, ExprKind};
@@ -113,7 +113,9 @@ impl PsdStatus {
 impl Expr {
     /// Get the curvature of this expression.
     pub fn curvature(&self) -> Curvature {
-        if evaluate_constant(self).is_some() {
+        // A sparse reduction that overflows is still constant. Indexing may
+        // discard it before the compiled coefficients are checked.
+        if evaluate_for_canonicalization(self).is_some() {
             return Curvature::Constant;
         }
         match self.kind() {
