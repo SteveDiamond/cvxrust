@@ -13,8 +13,8 @@ SPDX-License-Identifier: Apache-2.0
 //!
 //! ## Quick Start
 //!
-//! Use [`Expr::value`](expr::Expr::value) to evaluate a variable or a compound
-//! expression at a solution. [`Array::as_scalar`](expr::Array::as_scalar) extracts
+//! Use [`Expr::value`] to evaluate a variable or a compound
+//! expression at a solution. [`Array::as_scalar`] extracts
 //! the number from a result with exactly one entry.
 //!
 //! ```
@@ -43,7 +43,7 @@ SPDX-License-Identifier: Apache-2.0
 //! - **Constraints:** `convex <= concave`, `concave >= convex`, `affine == affine`
 //!
 //! Operators `+`, `-`, `*`, and `/` act elementwise with broadcasting.
-//! Use [`atoms::matmul`] for matrix multiplication.
+//! Use [`matmul`] for matrix multiplication.
 //!
 //! DCP multiplication (`*` or `matmul`) requires a constant operand. Nonnegative
 //! weights preserve convexity and concavity; nonpositive weights reverse them.
@@ -66,7 +66,7 @@ SPDX-License-Identifier: Apache-2.0
 //! - Broadcasting: `promote`
 //!
 //! ### Convex
-//! - Norms: `norm1`, `norm2`, `norm_inf`
+//! - Norms: `norm`, `norm1`, `norm2`, `norm_inf`, `norm_fro`
 //! - Element-wise: `abs`, `pos`, `neg_part`
 //! - Aggregation: `maximum`, `sum_squares`
 //! - Quadratic: `quad_form` (with PSD matrix), `quad_over_lin`
@@ -77,61 +77,47 @@ SPDX-License-Identifier: Apache-2.0
 //!
 //! ## Architecture
 //!
-//! - **Expression trees** built using the `Expr` enum with `Arc` sharing
+//! - **Expressions** share immutable subexpressions
 //! - **DCP verification** via curvature and sign tracking
 //! - **Canonicalization** transforms to affine + cone constraints
 //! - **Native QP** for quadratic objectives (not SOCP reformulation)
 //! - **Clarabel solver** for LP, QP, and SOCP problems
 
-pub mod atoms;
-pub mod canon;
-pub mod constraints;
-pub mod dcp;
-pub mod error;
-pub mod expr;
-pub mod problem;
-pub mod solver;
-pub mod sparse;
+mod atoms;
+mod canon;
+mod constraints;
+mod dcp;
+mod error;
+mod expr;
+mod problem;
+mod solver;
+mod sparse;
 
-/// Prelude module for convenient imports.
-///
-/// ```ignore
-/// use cvxrust::prelude::*;
-/// ```
+pub use atoms::{
+    abs, cumsum, cumsum_axis, diag, dot, entropy, exp, flatten, hstack, index, index_col, log,
+    matmul, maximum, minimum, neg_part, norm, norm_fro, norm_inf, norm1, norm2, pos, power,
+    promote, quad_form, quad_over_lin, reshape, select, slice, slice_cols, sqrt, sum, sum_axis,
+    sum_squares, trace, transpose, vstack,
+};
+pub use constraints::{Constraint, ConstraintId};
+pub use dcp::{Curvature, Sign};
+pub use error::{CvxError, Result, SolverFailure};
+pub use expr::{
+    Array, AxisIndex, ConstantInput, Evaluable, Expr, ExprId, Shape, VariableBuilder, constant,
+    eye, ones, variable, zeros,
+};
+pub use problem::{CompiledProblem, Cone, Objective, Problem};
+pub use solver::{Settings, Solution, SolveStatus};
+
+/// Common imports for modeling and solving problems.
 pub mod prelude {
-    // Expression types
-    pub use crate::expr::{
-        Array, AxisIndex, Evaluable, Expr, ExprId, IntoConstant, Shape, VariableBuilder,
-        VariableExt, constant, constant_dmatrix, constant_matrix, constant_sparse, constant_vec,
-        eye, ones, variable, zeros,
+    pub use crate::{
+        Array, AxisIndex, Constraint, ConstraintId, Curvature, CvxError, Evaluable, Expr, ExprId,
+        Objective, Problem, Result, Settings, Shape, Sign, Solution, SolveStatus, VariableBuilder,
+        abs, constant, constraint, cumsum, cumsum_axis, diag, dot, entropy, exp, eye, flatten,
+        hstack, index, index_col, log, matmul, maximum, minimum, neg_part, norm, norm_fro,
+        norm_inf, norm1, norm2, ones, pos, power, promote, quad_form, quad_over_lin, reshape,
+        select, slice, slice_cols, sqrt, sum, sum_axis, sum_squares, trace, transpose, variable,
+        vstack, zeros,
     };
-
-    // Atoms
-    pub use crate::atoms::{
-        abs, cumsum, cumsum_axis, diag, dot, entropy, exp, flatten, hstack, indexc, log, matmul,
-        max2, maximum, min2, minimum, neg_part, norm, norm_inf, norm1, norm2, pos, power, promote,
-        quad_form, quad_over_lin, reshape, select, slicec, sqrt, sum, sum_axis, sum_squares, trace,
-        transpose, try_norm, vstack,
-    };
-
-    // Constraints
-    pub use crate::constraint;
-    pub use crate::constraints::{Constraint, ConstraintExt};
-
-    // DCP
-    pub use crate::dcp::{Curvature, Sign};
-
-    // Problem
-    pub use crate::problem::{Objective, Problem, ProblemBuilder};
-
-    // Solver
-    pub use crate::solver::{Settings, Solution, SolveStatus};
-
-    // Errors
-    pub use crate::error::{CvxError, Result};
 }
-
-// Re-export main types at crate root
-pub use error::{CvxError, Result};
-pub use problem::Problem;
-pub use solver::{Solution, SolveStatus};

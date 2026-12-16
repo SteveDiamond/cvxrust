@@ -17,9 +17,7 @@ fn scaled_quadratics_preserve_small_quadratic_coefficients() -> Result<()> {
             sum_squares(&argument)
         };
         let objective = 1e16 * quadratic - 2.0 * &x;
-        let problem = Problem::minimize(objective.clone())
-            .subject_to([x.ge(0.0), x.le(2.0)])
-            .build();
+        let problem = Problem::minimize(objective.clone()).subject_to([x.ge(0.0), x.le(2.0)]);
         let solution = problem.solve().unwrap();
 
         assert_eq!(solution.status, SolveStatus::Optimal);
@@ -45,7 +43,7 @@ fn scaled_quadratics_preserve_small_linear_coefficients() -> Result<()> {
             sum_squares(&argument)
         };
         let objective = 1e14 * quadratic;
-        let problem = Problem::minimize(objective.clone()).build();
+        let problem = Problem::minimize(objective.clone());
         let solution = problem.solve().unwrap();
 
         assert_eq!(solution.status, SolveStatus::Optimal);

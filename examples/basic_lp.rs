@@ -13,6 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 //! ```
 
 use cvxrust::prelude::*;
+use nalgebra::DMatrix;
 
 pub fn solve() -> Result<(f64, Array)> {
     // Problem: Maximize profit = 3*x_1 + 2*x_2 + 5*x_3
@@ -23,20 +24,17 @@ pub fn solve() -> Result<(f64, Array)> {
 
     let x = variable(3);
 
-    let c = constant_vec(vec![3.0, 2.0, 5.0]);
+    let c = constant(vec![3.0, 2.0, 5.0]);
     // Each column lists the two resource requirements for one product.
-    let a = constant_matrix(vec![2.0, 1.0, 1.0, 2.0, 3.0, 1.0], 2, 3);
-    let b = constant_vec(vec![100.0, 80.0]);
+    let a = constant(DMatrix::from_vec(2, 3, vec![2.0, 1.0, 1.0, 2.0, 3.0, 1.0]));
+    let b = constant(vec![100.0, 80.0]);
 
-    // Objective: maximize c^T x (minimize -c^T x)
-    let objective = -dot(&c, &x);
-
-    let solution = Problem::minimize(objective)
+    let solution = Problem::maximize(dot(&c, &x))
         .subject_to([constraint!((matmul(&a, &x)) <= b), constraint!(x >= 0.0)])
         .solve()?;
 
     assert_eq!(solution.status, SolveStatus::Optimal);
-    let profit = -solution.value.unwrap();
+    let profit = solution.value.unwrap();
     assert!(profit.is_finite());
     Ok((profit, x.value(&solution)?))
 }

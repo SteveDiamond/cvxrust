@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 //! Expression traversal shared by expression and problem queries.
 
-use super::Expr;
+use super::{Expr, ExprKind};
 
 impl Expr {
     /// Call `on_node` on each expression before visiting its children from left to right.
@@ -13,46 +13,57 @@ impl Expr {
     /// Shared subexpressions and clones with the same ID are visited repeatedly
     /// so callers can observe all occurrence-specific metadata.
     pub(crate) fn visit(&self, on_node: &mut impl FnMut(&Expr)) {
-        on_node(self);
-        match self {
-            Expr::Variable(_) | Expr::Constant(_) => {}
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            on_node(node);
+            node.kind().for_each_child_rev(|child| pending.push(child));
+        }
+    }
+}
 
-            Expr::Add(a, b)
-            | Expr::Mul(a, b)
-            | Expr::MatMul(a, b)
-            | Expr::QuadForm(a, b)
-            | Expr::QuadOverLin(a, b) => {
-                a.visit(on_node);
-                b.visit(on_node);
+impl ExprKind {
+    // Push children in reverse so a stack processes operands from left to right.
+    pub(crate) fn for_each_child_rev<'a>(&'a self, mut visit: impl FnMut(&'a Expr)) {
+        match self {
+            ExprKind::Variable(_) | ExprKind::Constant(_) => {}
+
+            ExprKind::Add(a, b)
+            | ExprKind::Mul(a, b)
+            | ExprKind::MatMul(a, b)
+            | ExprKind::QuadForm(a, b)
+            | ExprKind::QuadOverLin(a, b) => {
+                visit(b);
+                visit(a);
             }
-            Expr::Neg(a)
-            | Expr::Promote(a, _)
-            | Expr::Sum(a, _)
-            | Expr::Reshape(a, _)
-            | Expr::Index(a, _)
-            | Expr::Transpose(a)
-            | Expr::Trace(a)
-            | Expr::Norm1(a)
-            | Expr::Norm2(a)
-            | Expr::NormInf(a)
-            | Expr::Abs(a)
-            | Expr::Pos(a)
-            | Expr::NegPart(a)
-            | Expr::SumSquares(a)
-            | Expr::Exp(a)
-            | Expr::Log(a)
-            | Expr::Entropy(a)
-            | Expr::Power(a, _)
-            | Expr::Cumsum(a, _)
-            | Expr::Diag(a) => {
-                a.visit(on_node);
+            ExprKind::Neg(a)
+            | ExprKind::Promote(a, _)
+            | ExprKind::Sum(a, _)
+            | ExprKind::Reshape(a, _)
+            | ExprKind::Index(a, _)
+            | ExprKind::Transpose(a)
+            | ExprKind::Trace(a)
+            | ExprKind::Norm1(a)
+            | ExprKind::Norm2(a)
+            | ExprKind::NormInf(a)
+            | ExprKind::InducedNorm(a, _)
+            | ExprKind::Abs(a)
+            | ExprKind::Pos(a)
+            | ExprKind::NegPart(a)
+            | ExprKind::SumSquares(a)
+            | ExprKind::Exp(a)
+            | ExprKind::Log(a)
+            | ExprKind::Entropy(a)
+            | ExprKind::Power(a, _)
+            | ExprKind::Cumsum(a, _)
+            | ExprKind::Diag(a) => {
+                visit(a);
             }
-            Expr::VStack(exprs)
-            | Expr::HStack(exprs)
-            | Expr::Maximum(exprs)
-            | Expr::Minimum(exprs) => {
-                for e in exprs {
-                    e.visit(on_node);
+            ExprKind::VStack(exprs)
+            | ExprKind::HStack(exprs)
+            | ExprKind::Maximum(exprs)
+            | ExprKind::Minimum(exprs) => {
+                for e in exprs.iter().rev() {
+                    visit(e);
                 }
             }
         }
@@ -61,11 +72,9 @@ impl Expr {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::atoms::{promote, sum};
-    use crate::expr::{VariableExt, constant, variable};
+    use crate::expr::{constant, variable};
 
     #[test]
     fn test_visit_calls_parent_before_children() {
@@ -74,8 +83,12 @@ mod tests {
         expr.visit(&mut |node| nodes.push(node.clone()));
 
         assert!(matches!(
-            nodes.as_slice(),
-            [Expr::Sum(..), Expr::Promote(..), Expr::Constant(_)]
+            nodes.iter().map(Expr::kind).collect::<Vec<_>>().as_slice(),
+            [
+                ExprKind::Sum(..),
+                ExprKind::Promote(..),
+                ExprKind::Constant(_)
+            ]
         ));
     }
 
@@ -83,21 +96,21 @@ mod tests {
     fn test_shared_variable_occurrences_preserve_order_and_metadata() {
         let x = variable(());
         let y = variable(());
-        let x_id = x.variable_id().unwrap();
-        let y_id = y.variable_id().unwrap();
-        let shared = Arc::new(&y + &x);
-        let expr = Expr::Maximum(vec![
+        let x_id = x.id();
+        let y_id = y.id();
+        let shared = &y + &x;
+        let expr = Expr::new(ExprKind::Maximum(vec![
             shared.clone(),
-            Arc::new(-x.clone().nonneg()),
-            Arc::new(constant(0.0)),
-            Arc::new(x.nonpos()),
+            -x.with_variable_data(|v| v.nonneg = true),
+            constant(0.0),
+            x.with_variable_data(|v| v.nonpos = true),
             shared,
-        ]);
+        ]));
 
         let mut occurrences = Vec::new();
         expr.visit(&mut |node| {
-            if let Expr::Variable(variable) = node {
-                occurrences.push((variable.id, variable.nonneg, variable.nonpos));
+            if let ExprKind::Variable(variable) = node.kind() {
+                occurrences.push((node.id(), variable.nonneg, variable.nonpos));
             }
         });
 

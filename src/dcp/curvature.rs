@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 //! This module implements the curvature rules that determine whether an
 //! expression is convex, concave, affine, or unknown.
 
-use std::sync::Arc;
-
 use crate::dcp::sign::Sign;
-use crate::expr::eval::evaluate_constant;
+#[cfg(test)]
+use crate::expr::Array;
+use crate::expr::eval::evaluate_for_canonicalization;
 use crate::expr::power::PowerKind;
 use crate::expr::semidefinite::{self, Definiteness};
-use crate::expr::{Array, Expr};
+use crate::expr::{Expr, ExprKind};
 
 /// Curvature of an expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,29 +89,16 @@ pub fn add_curvature(a: Curvature, b: Curvature) -> Curvature {
     }
 }
 
-/// Combine curvatures for scalar multiplication: `scalar * expr`.
-///
-/// If `scalar > 0`: preserves curvature
-/// If `scalar < 0`: negates curvature
-/// If `scalar == 0`: constant
-pub fn scalar_mul_curvature(scalar: f64, expr_curv: Curvature) -> Curvature {
-    if scalar == 0.0 {
-        Curvature::Constant
-    } else if scalar > 0.0 {
-        expr_curv
-    } else {
-        expr_curv.negate()
-    }
-}
-
 /// Determine if a matrix is PSD, NSD, or neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PsdStatus {
+#[cfg(test)]
+pub(crate) enum PsdStatus {
     Psd,     // Positive semi-definite
     Nsd,     // Negative semi-definite
     Neither, // Indefinite or non-symmetric
 }
 
+#[cfg(test)]
 impl PsdStatus {
     /// Determine PSD status of an array.
     pub fn of_array(arr: &Array) -> Self {
@@ -126,31 +113,46 @@ impl PsdStatus {
 impl Expr {
     /// Get the curvature of this expression.
     pub fn curvature(&self) -> Curvature {
-        if evaluate_constant(self).is_some() {
+        // Indexing may discard an overflowing reduction before the compiled
+        // coefficients are checked.
+        if evaluate_for_canonicalization(self).is_some() {
             return Curvature::Constant;
         }
-        match self {
+        match self.kind() {
             // Leaves
-            Expr::Variable(_) => Curvature::Affine,
-            Expr::Constant(_) => Curvature::Constant,
+            ExprKind::Variable(_) => Curvature::Affine,
+            ExprKind::Constant(_) => Curvature::Constant,
 
             // Affine operations preserve/combine curvatures
-            Expr::Add(a, b) => add_curvature(a.curvature(), b.curvature()),
-            Expr::Neg(a) => a.curvature().negate(),
+            ExprKind::Add(a, b) => add_curvature(a.curvature(), b.curvature()),
+            ExprKind::Neg(a) => a.curvature().negate(),
             // A scalar reduction can hide an incompatible product's dimensions.
-            Expr::MatMul(..) if self.try_shape().is_err() => Curvature::Unknown,
-            Expr::Mul(a, b) | Expr::MatMul(a, b) => mul_curvature(a, b),
-            Expr::Promote(a, _) => a.curvature(),
-            Expr::Sum(a, _) => a.curvature(),
-            Expr::Reshape(a, _) => a.curvature(),
-            Expr::Index(a, _) => a.curvature(),
-            Expr::VStack(exprs) => combine_all_curvatures(exprs),
-            Expr::HStack(exprs) => combine_all_curvatures(exprs),
-            Expr::Transpose(a) => a.curvature(),
-            Expr::Trace(a) => a.curvature(),
+            ExprKind::MatMul(..) if self.validate_result_storage().is_err() => Curvature::Unknown,
+            ExprKind::Mul(a, b) | ExprKind::MatMul(a, b) => mul_curvature(a, b),
+            ExprKind::Promote(a, _) => a.curvature(),
+            ExprKind::Sum(a, _) => a.curvature(),
+            ExprKind::Reshape(a, _) => a.curvature(),
+            ExprKind::Index(a, _) => a.curvature(),
+            ExprKind::VStack(exprs) => combine_all_curvatures(exprs),
+            ExprKind::HStack(exprs) => combine_all_curvatures(exprs),
+            ExprKind::Transpose(a) => a.curvature(),
+            ExprKind::Trace(a) => a.curvature(),
 
             // Nonlinear convex atoms
-            Expr::Norm1(x) | Expr::Norm2(x) | Expr::NormInf(x) => {
+            ExprKind::NormInf(x) => {
+                // max_i |x_i| is increasing on nonnegative arguments and
+                // decreasing on nonpositive arguments.
+                let curvature = x.curvature();
+                if curvature.is_affine()
+                    || (curvature.is_convex() && x.is_nonneg())
+                    || (curvature.is_concave() && x.is_nonpos())
+                {
+                    Curvature::Convex
+                } else {
+                    Curvature::Unknown
+                }
+            }
+            ExprKind::Norm1(x) | ExprKind::Norm2(x) => {
                 // Convex when argument is affine
                 if x.curvature().is_affine() {
                     Curvature::Convex
@@ -158,7 +160,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::Abs(x) => {
+            ExprKind::Abs(x) | ExprKind::InducedNorm(x, _) => {
                 // Convex when argument is affine
                 if x.curvature().is_affine() {
                     Curvature::Convex
@@ -166,7 +168,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::Pos(x) => {
+            ExprKind::Pos(x) => {
                 // pos(x) = max(x, 0) is convex
                 // Convex when x is affine OR when x is convex
                 if x.curvature().is_convex() {
@@ -175,7 +177,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::NegPart(x) => {
+            ExprKind::NegPart(x) => {
                 // neg(x) = max(-x, 0) is convex
                 // Convex when x is affine OR when x is concave
                 if x.curvature().is_concave() {
@@ -184,7 +186,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::Maximum(exprs) => {
+            ExprKind::Maximum(exprs) => {
                 // max(x_1, ..., x_n) is convex if all x_i are convex
                 if exprs.iter().all(|e| e.curvature().is_convex()) {
                     Curvature::Convex
@@ -192,7 +194,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::Minimum(exprs) => {
+            ExprKind::Minimum(exprs) => {
                 // min(x_1, ..., x_n) is concave if all x_i are concave
                 if exprs.iter().all(|e| e.curvature().is_concave()) {
                     Curvature::Concave
@@ -200,7 +202,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::QuadForm(x, p) => {
+            ExprKind::QuadForm(x, p) => {
                 // x^T P x: convex if P is PSD and x is affine
                 //          concave if P is NSD and x is affine
                 if !x.curvature().is_affine() {
@@ -227,7 +229,7 @@ impl Expr {
                     _ => Curvature::Unknown,
                 }
             }
-            Expr::SumSquares(x) => {
+            ExprKind::SumSquares(x) => {
                 // ||x||_2^2 is convex when x is affine
                 if x.curvature().is_affine() {
                     Curvature::Convex
@@ -235,7 +237,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::QuadOverLin(x, y) => {
+            ExprKind::QuadOverLin(x, y) => {
                 // ||x||_2^2 / y is convex when:
                 // - x is affine
                 // - y is concave and positive
@@ -248,7 +250,7 @@ impl Expr {
             }
 
             // Exponential cone atoms
-            Expr::Exp(x) => {
+            ExprKind::Exp(x) => {
                 // exp(x) is convex when x is affine
                 if x.curvature().is_affine() {
                     Curvature::Convex
@@ -256,7 +258,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::Log(x) => {
+            ExprKind::Log(x) => {
                 // log(x) is concave when x is concave (and positive)
                 if x.curvature().is_concave() {
                     Curvature::Concave
@@ -264,7 +266,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::Entropy(x) => {
+            ExprKind::Entropy(x) => {
                 // -x*log(x) is concave when x is affine (and positive)
                 if x.curvature().is_affine() {
                     Curvature::Concave
@@ -272,7 +274,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            Expr::Power(x, p) => {
+            ExprKind::Power(x, p) => {
                 let Some(kind) = PowerKind::classify(*p) else {
                     return Curvature::Unknown;
                 };
@@ -302,8 +304,8 @@ impl Expr {
             }
 
             // Additional affine atoms
-            Expr::Cumsum(x, _) => x.curvature(), // Affine operation
-            Expr::Diag(x) => x.curvature(),      // Affine operation
+            ExprKind::Cumsum(x, _) => x.curvature(), // Affine operation
+            ExprKind::Diag(x) => x.curvature(),      // Affine operation
         }
     }
 
@@ -355,7 +357,7 @@ fn mul_curvature(a: &Expr, b: &Expr) -> Curvature {
 }
 
 /// Combine curvatures for stacking operations.
-fn combine_all_curvatures(exprs: &[Arc<Expr>]) -> Curvature {
+fn combine_all_curvatures(exprs: &[Expr]) -> Curvature {
     if exprs.is_empty() {
         return Curvature::Constant;
     }
@@ -371,7 +373,7 @@ fn combine_all_curvatures(exprs: &[Arc<Expr>]) -> Curvature {
 mod tests {
     use super::*;
     use crate::atoms::{abs, log, matmul, promote};
-    use crate::expr::{VariableExt, constant, constant_matrix, constant_vec, variable};
+    use crate::expr::{VariableBuilder, constant, variable};
 
     #[test]
     fn test_curvature_basics() {
@@ -428,17 +430,29 @@ mod tests {
     #[test]
     fn test_norm_is_convex() {
         let x = variable(5);
-        let n = Expr::Norm2(Arc::new(x));
+        let n = Expr::new(ExprKind::Norm2(x));
         assert_eq!(n.curvature(), Curvature::Convex);
         assert!(n.is_convex());
         assert!(!n.is_concave());
     }
 
     #[test]
+    fn test_infinity_norm_composition() {
+        let x = variable(3);
+        let y = crate::abs(&x);
+        assert!(crate::norm_inf(&y).is_convex());
+        assert!(crate::norm_inf(&(-&y)).is_convex());
+        assert_eq!(
+            crate::norm_inf(&(y - constant(1.0))).curvature(),
+            Curvature::Unknown
+        );
+    }
+
+    #[test]
     fn test_neg_flips_curvature() {
         let x = variable(5);
-        let n = Expr::Norm2(Arc::new(x));
-        let neg_n = Expr::Neg(Arc::new(n));
+        let n = Expr::new(ExprKind::Norm2(x));
+        let neg_n = Expr::new(ExprKind::Neg(n));
         assert_eq!(neg_n.curvature(), Curvature::Concave);
     }
 
@@ -455,15 +469,25 @@ mod tests {
                 (constant(weight), variable(())),
                 (constant(weight), variable(2)),
                 (constant(weight), variable((2, 2))),
-                (constant_vec(vec![weight]), variable(2)),
-                (constant_vec(vec![0.0, weight]), variable(2)),
+                (constant(vec![weight]), variable(2)),
+                (constant(vec![0.0, weight]), variable(2)),
                 (promote(&constant(weight), 2), variable(2)),
                 (
-                    constant_matrix(vec![0.0, weight, 2.0 * weight, 0.0], 2, 2),
+                    constant(nalgebra::DMatrix::from_vec(
+                        2,
+                        2,
+                        vec![0.0, weight, 2.0 * weight, 0.0],
+                    )),
                     variable((2, 2)),
                 ),
-                (constant_matrix(vec![0.0, weight], 1, 2), variable((2, 2))),
-                (constant_matrix(vec![0.0, weight], 2, 1), variable((2, 2))),
+                (
+                    constant(nalgebra::DMatrix::from_vec(1, 2, vec![0.0, weight])),
+                    variable((2, 2)),
+                ),
+                (
+                    constant(nalgebra::DMatrix::from_vec(2, 1, vec![0.0, weight])),
+                    variable((2, 2)),
+                ),
             ];
             for (coefficient, x) in cases {
                 for (expression, expected) in
@@ -480,13 +504,13 @@ mod tests {
 
     #[test]
     fn test_mixed_sign_weights_require_affine_operand() {
-        let coefficient = constant_vec(vec![-2.0, 3.0]);
+        let coefficient = constant(vec![-2.0, 3.0]);
         let x = variable(2);
         for (expression, expected) in [
             (x.clone(), Curvature::Affine),
             (abs(&x), Curvature::Unknown),
             (-abs(&x), Curvature::Unknown),
-            (constant_vec(vec![4.0, -5.0]), Curvature::Constant),
+            (constant(vec![4.0, -5.0]), Curvature::Constant),
         ] {
             for product in [&coefficient * &expression, &expression * &coefficient] {
                 assert_eq!(product.curvature(), expected);
@@ -497,7 +521,7 @@ mod tests {
     #[test]
     fn test_compound_constant_weights_preserve_sign_rules() {
         let x = variable(2);
-        let coefficient = -(constant_vec(vec![0.0, 2.0]) + constant(1.0));
+        let coefficient = -(constant(vec![0.0, 2.0]) + constant(1.0));
         for product in [&coefficient * abs(&x), abs(&x) * &coefficient] {
             assert_eq!(product.curvature(), Curvature::Concave);
         }
@@ -513,7 +537,11 @@ mod tests {
             (-2.0, Affine, Concave, Convex),
             (0.0, Constant, Constant, Constant),
         ] {
-            let coefficient = constant_matrix(vec![0.0, weight, 2.0 * weight, 3.0 * weight], 2, 2);
+            let coefficient = constant(nalgebra::DMatrix::from_vec(
+                2,
+                2,
+                vec![0.0, weight, 2.0 * weight, 3.0 * weight],
+            ));
             for (expression, expected) in
                 [(x.clone(), affine), (abs(&x), convex), (log(&x), concave)]
             {
@@ -529,7 +557,7 @@ mod tests {
 
     #[test]
     fn test_matmul_mixed_sign_weights_require_affine_operand() {
-        let coefficient = constant_matrix(vec![-2.0, 3.0, 0.0, 1.0], 2, 2);
+        let coefficient = constant(nalgebra::DMatrix::from_vec(2, 2, vec![-2.0, 3.0, 0.0, 1.0]));
         let x = variable((2, 2));
         for (expression, expected) in [
             (x.clone(), Curvature::Affine),
@@ -550,7 +578,7 @@ mod tests {
     fn test_matmul_zero_weights_preserve_unknown_curvature() {
         let x = variable((2, 2));
         let unknown = &x * &x;
-        let zero = constant_matrix(vec![0.0; 4], 2, 2);
+        let zero = constant(nalgebra::DMatrix::from_vec(2, 2, vec![0.0; 4]));
         for product in [matmul(&zero, &unknown), matmul(&unknown, &zero)] {
             assert_eq!(product.curvature(), Curvature::Unknown);
         }
@@ -559,7 +587,10 @@ mod tests {
     #[test]
     fn test_sign_constrained_variables_are_not_constant_weights() {
         let x = variable(2);
-        for coefficient in [variable(2).nonneg(), variable(2).nonpos()] {
+        for coefficient in [
+            VariableBuilder::new(2).nonneg().build(),
+            VariableBuilder::new(2).nonpos().build(),
+        ] {
             for expression in [x.clone(), abs(&x)] {
                 for product in [&coefficient * &expression, &expression * &coefficient] {
                     assert_eq!(product.curvature(), Curvature::Unknown);

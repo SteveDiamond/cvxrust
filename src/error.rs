@@ -7,6 +7,23 @@ SPDX-License-Identifier: Apache-2.0
 
 use thiserror::Error;
 
+/// Reason the solver stopped without a usable optimization outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SolverFailure {
+    /// Numerical difficulties during optimization.
+    #[error("numerical difficulties (NumericalError)")]
+    NumericalError,
+    /// The solver could not make sufficient progress.
+    #[error("insufficient progress (InsufficientProgress)")]
+    InsufficientProgress,
+    /// A callback stopped the solver.
+    #[error("stopped by a callback (CallbackTerminated)")]
+    CallbackTerminated,
+    /// The solver has not run.
+    #[error("the solver has not run (Unsolved)")]
+    Unsolved,
+}
+
 /// Error type for cvxrust operations.
 #[derive(Debug, Error)]
 pub enum CvxError {
@@ -14,9 +31,13 @@ pub enum CvxError {
     #[error("Problem is not DCP: {0}")]
     NotDcp(String),
 
-    /// Solver error.
+    /// Invalid settings or solver setup error.
     #[error("Solver error: {0}")]
     SolverError(String),
+
+    /// Solver termination without a usable outcome.
+    #[error("Solver terminated: {0}")]
+    SolverTerminated(#[from] SolverFailure),
 
     /// Shape mismatch.
     #[error("Shape mismatch: expected {expected}, got {got}")]
@@ -25,10 +46,6 @@ pub enum CvxError {
     /// Invalid problem specification.
     #[error("Invalid problem: {0}")]
     InvalidProblem(String),
-
-    /// Numerical error.
-    #[error("Numerical error: {0}")]
-    NumericalError(String),
 }
 
 /// Result type for cvxrust operations.

@@ -14,30 +14,28 @@ use clarabel::solver::{
     DefaultSettingsBuilder, DefaultSolution, DefaultSolver, IPSolver, SolverStatus, SupportedConeT,
 };
 
-use super::stuffing::{ConeDims, StuffedProblem, VariableMap};
-use nalgebra::DMatrix;
-
+use super::solution::{Solution, SolveStatus, unpack_array};
+use super::stuffing::{Cone, StuffedProblem, VariableMap};
+use crate::error::{CvxError, Result, SolverFailure};
 use crate::expr::{Array, ExprId};
 
-pub use super::solution::{Solution, SolveStatus};
-
-impl From<SolverStatus> for SolveStatus {
-    fn from(status: SolverStatus) -> Self {
-        match status {
-            SolverStatus::Solved => SolveStatus::Optimal,
-            SolverStatus::AlmostSolved => SolveStatus::OptimalInaccurate,
-            SolverStatus::PrimalInfeasible => SolveStatus::Infeasible,
-            SolverStatus::AlmostPrimalInfeasible => SolveStatus::InfeasibleInaccurate,
-            SolverStatus::DualInfeasible => SolveStatus::Unbounded,
-            SolverStatus::AlmostDualInfeasible => SolveStatus::UnboundedInaccurate,
-            SolverStatus::MaxIterations => SolveStatus::MaxIterations,
-            SolverStatus::MaxTime => SolveStatus::MaxTime,
-            SolverStatus::NumericalError => SolveStatus::NumericalError,
-            SolverStatus::InsufficientProgress => SolveStatus::InsufficientProgress,
-            SolverStatus::CallbackTerminated => SolveStatus::CallbackTerminated,
-            SolverStatus::Unsolved => SolveStatus::Unsolved,
+fn solve_status(status: SolverStatus) -> Result<SolveStatus> {
+    Ok(match status {
+        SolverStatus::Solved => SolveStatus::Optimal,
+        SolverStatus::AlmostSolved => SolveStatus::OptimalInaccurate,
+        SolverStatus::PrimalInfeasible => SolveStatus::Infeasible,
+        SolverStatus::AlmostPrimalInfeasible => SolveStatus::InfeasibleInaccurate,
+        SolverStatus::DualInfeasible => SolveStatus::Unbounded,
+        SolverStatus::AlmostDualInfeasible => SolveStatus::UnboundedInaccurate,
+        SolverStatus::MaxIterations => SolveStatus::MaxIterations,
+        SolverStatus::MaxTime => SolveStatus::MaxTime,
+        SolverStatus::NumericalError => return Err(SolverFailure::NumericalError.into()),
+        SolverStatus::InsufficientProgress => {
+            return Err(SolverFailure::InsufficientProgress.into());
         }
-    }
+        SolverStatus::CallbackTerminated => return Err(SolverFailure::CallbackTerminated.into()),
+        SolverStatus::Unsolved => return Err(SolverFailure::Unsolved.into()),
+    })
 }
 
 /// Solver settings.
@@ -47,11 +45,11 @@ pub struct Settings {
     pub verbose: bool,
     /// Maximum iterations.
     pub max_iter: u32,
-    /// Time limit in seconds.
+    /// Nonnegative time limit in seconds, or positive infinity for no limit.
     pub time_limit: f64,
-    /// Absolute tolerance.
+    /// Finite nonnegative absolute gap tolerance.
     pub tol_gap_abs: f64,
-    /// Relative tolerance.
+    /// Finite nonnegative relative gap tolerance.
     pub tol_gap_rel: f64,
 }
 
@@ -67,15 +65,34 @@ impl Default for Settings {
     }
 }
 
-/// Solve the stuffed problem using Clarabel.
-///
-/// Returns every termination status, including failures. Objective values refer
-/// to the canonical minimization problem; see [`Solution`].
-pub fn solve(problem: &StuffedProblem, settings: &Settings) -> Solution {
+impl Settings {
+    fn validate(&self) -> Result<()> {
+        if self.time_limit.is_nan() || self.time_limit < 0.0 {
+            return Err(CvxError::SolverError(
+                "time_limit must be nonnegative".into(),
+            ));
+        }
+        for (name, value) in [
+            ("tol_gap_abs", self.tol_gap_abs),
+            ("tol_gap_rel", self.tol_gap_rel),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(CvxError::SolverError(format!(
+                    "{name} must be finite and nonnegative"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Solve the canonical minimization problem.
+pub(crate) fn solve(problem: &StuffedProblem, settings: &Settings) -> Result<Solution> {
+    settings.validate()?;
     // Convert to Clarabel format
     let p = to_clarabel_csc(&problem.p);
     let a = to_clarabel_csc(&problem.a);
-    let cones = to_clarabel_cones(&problem.cone_dims);
+    let cones = to_clarabel_cones(&problem.cones);
 
     // Build Clarabel settings
     let clarabel_settings = DefaultSettingsBuilder::default()
@@ -85,20 +102,20 @@ pub fn solve(problem: &StuffedProblem, settings: &Settings) -> Solution {
         .tol_gap_abs(settings.tol_gap_abs)
         .tol_gap_rel(settings.tol_gap_rel)
         .build()
-        .unwrap();
+        .map_err(|error| CvxError::SolverError(error.to_string()))?;
 
     // Create and run solver
     let mut solver = DefaultSolver::new(&p, &problem.q, &a, &problem.b, &cones, clarabel_settings)
-        .expect("Settings to be correct");
+        .map_err(|error| CvxError::SolverError(error.to_string()))?;
     solver.solve();
 
     extract_solution(problem, &solver.solution)
 }
 
 /// Recover values only when the backend result represents a primal/dual iterate.
-fn extract_solution(problem: &StuffedProblem, result: &DefaultSolution<f64>) -> Solution {
-    let status = result.status.into();
-    let (value, primal, dual) = match status {
+fn extract_solution(problem: &StuffedProblem, result: &DefaultSolution<f64>) -> Result<Solution> {
+    let status = solve_status(result.status)?;
+    let (value, primal, raw_dual) = match status {
         SolveStatus::Optimal
         | SolveStatus::OptimalInaccurate
         | SolveStatus::MaxIterations
@@ -113,22 +130,18 @@ fn extract_solution(problem: &StuffedProblem, result: &DefaultSolution<f64>) -> 
         SolveStatus::Unbounded | SolveStatus::UnboundedInaccurate => {
             (Some(f64::NEG_INFINITY), None, None)
         }
-        SolveStatus::NumericalError
-        | SolveStatus::InsufficientProgress
-        | SolveStatus::CallbackTerminated
-        | SolveStatus::Unsolved
-        | SolveStatus::Unknown => (None, None, None),
     };
 
-    Solution {
+    Ok(Solution {
         status,
         value,
         primal,
-        dual,
-        constraint_rows: None,
+        raw_dual,
+        dual: HashMap::new(),
+        compilation: None,
         solve_time: result.solve_time,
         iterations: result.iterations,
-    }
+    })
 }
 
 /// Convert nalgebra CSC to Clarabel CSC.
@@ -142,56 +155,29 @@ fn to_clarabel_csc(m: &nalgebra_sparse::CscMatrix<f64>) -> ClarabelCsc<f64> {
     )
 }
 
-/// Convert cone dimensions to Clarabel cones.
-fn to_clarabel_cones(dims: &ConeDims) -> Vec<SupportedConeT<f64>> {
-    let mut cones = Vec::new();
-
-    if dims.zero > 0 {
-        cones.push(SupportedConeT::ZeroConeT(dims.zero));
-    }
-
-    if dims.nonneg > 0 {
-        cones.push(SupportedConeT::NonnegativeConeT(dims.nonneg));
-    }
-
-    for &soc_dim in &dims.soc {
-        cones.push(SupportedConeT::SecondOrderConeT(soc_dim));
-    }
-
-    // Exponential cones (each is 3D)
-    for _ in 0..dims.exp {
-        cones.push(SupportedConeT::ExponentialConeT());
-    }
-
-    // Power cones (each is 3D with its own alpha)
-    for &alpha in &dims.power {
-        cones.push(SupportedConeT::PowerConeT(alpha));
-    }
-
+/// Translate the cone blocks without changing their order.
+fn to_clarabel_cones(cones: &[Cone]) -> Vec<SupportedConeT<f64>> {
     cones
+        .iter()
+        .map(|&cone| match cone {
+            Cone::Zero(n) => SupportedConeT::ZeroConeT(n),
+            Cone::Nonnegative(n) => SupportedConeT::NonnegativeConeT(n),
+            Cone::SecondOrder(n) => SupportedConeT::SecondOrderConeT(n),
+            Cone::Exponential => SupportedConeT::ExponentialConeT(),
+            Cone::Power(alpha) => SupportedConeT::PowerConeT(alpha),
+        })
+        .collect()
 }
 
 /// Unpack primal solution into variable values.
 fn unpack_primal(x: &[f64], var_map: &VariableMap) -> HashMap<ExprId, Array> {
-    let mut result = HashMap::new();
-
-    for (&var_id, &(start, size)) in &var_map.id_to_col {
-        let values: Vec<f64> = x[start..start + size].to_vec();
-        let arr = if let Some(shape) = var_map.shape(var_id) {
-            if shape.is_scalar() {
-                Array::Scalar(values[0])
-            } else {
-                Array::Dense(DMatrix::from_vec(shape.rows(), shape.cols(), values))
-            }
-        } else if size == 1 {
-            Array::Scalar(values[0])
-        } else {
-            Array::from_vec(values)
-        };
-        result.insert(var_id, arr);
-    }
-
-    result
+    var_map
+        .positions
+        .iter()
+        .map(|(&id, &(start, ref shape))| {
+            (id, unpack_array(&x[start..start + shape.size()], shape))
+        })
+        .collect()
 }
 
 /// Compute objective value: `(1/2) x^T P x + q^T x`.
@@ -237,18 +223,30 @@ mod tests {
             ),
             (SolverStatus::MaxIterations, SolveStatus::MaxIterations),
             (SolverStatus::MaxTime, SolveStatus::MaxTime),
-            (SolverStatus::NumericalError, SolveStatus::NumericalError),
+        ] {
+            assert_eq!(solve_status(backend).unwrap(), expected, "{backend:?}");
+        }
+    }
+
+    #[test]
+    fn test_extract_solution_reports_solver_failure_reasons() {
+        let (problem, mut result, _, _) = extraction_fixture();
+        for (status, expected) in [
+            (SolverStatus::NumericalError, SolverFailure::NumericalError),
             (
                 SolverStatus::InsufficientProgress,
-                SolveStatus::InsufficientProgress,
+                SolverFailure::InsufficientProgress,
             ),
             (
                 SolverStatus::CallbackTerminated,
-                SolveStatus::CallbackTerminated,
+                SolverFailure::CallbackTerminated,
             ),
-            (SolverStatus::Unsolved, SolveStatus::Unsolved),
+            (SolverStatus::Unsolved, SolverFailure::Unsolved),
         ] {
-            assert_eq!(SolveStatus::from(backend), expected, "{backend:?}");
+            result.status = status;
+            let error = extract_solution(&problem, &result).unwrap_err();
+            assert!(matches!(error, CvxError::SolverTerminated(failure) if failure == expected));
+            assert!(error.to_string().contains(&format!("{expected:?}")));
         }
     }
 
@@ -261,10 +259,7 @@ mod tests {
             q: vec![3.0, 0.0, 0.0, 0.0, -1.0],
             a: nalgebra_sparse::CscMatrix::zeros(2, 5),
             b: vec![0.0; 2],
-            cone_dims: ConeDims {
-                nonneg: 2,
-                ..ConeDims::default()
-            },
+            cones: vec![Cone::Nonnegative(2)],
             constraint_rows: vec![0..1, 1..2],
             var_map: VariableMap::from_vars(&[
                 (scalar, Shape::scalar()),
@@ -290,53 +285,50 @@ mod tests {
             SolverStatus::MaxTime,
         ] {
             result.status = status;
-            let solution = extract_solution(&problem, &result);
-            assert_eq!(solution.status, status.into());
+            let solution = extract_solution(&problem, &result).unwrap();
+            assert_eq!(solution.status, solve_status(status).unwrap());
             assert_abs_diff_eq!(solution.value.unwrap(), 16.0, epsilon = 1e-12);
             assert_abs_diff_eq!(
-                solution.get_value(scalar).unwrap().as_scalar().unwrap(),
+                solution.primal(scalar).unwrap().as_scalar().unwrap(),
                 2.0,
                 epsilon = 1e-12
             );
-            let Array::Dense(values) = solution.get_value(matrix).unwrap() else {
+            let Array::Dense(values) = solution.primal(matrix).unwrap() else {
                 panic!("matrix variable should retain its shape");
             };
             assert_eq!(values.shape(), (2, 2));
             for (index, expected) in [((0, 0), 1.0), ((0, 1), 2.0), ((1, 0), 3.0), ((1, 1), 4.0)] {
                 assert_abs_diff_eq!(values[index], expected, epsilon = 1e-12);
             }
-            assert!(solution.constraint_rows.is_none());
-            assert!(solution.has_duals());
-            assert_abs_diff_eq!(solution.constraint_dual(0).unwrap(), 0.5, epsilon = 1e-12);
-            assert_abs_diff_eq!(solution.constraint_dual(1).unwrap(), 1.5, epsilon = 1e-12);
+            assert!(solution.compilation.is_none());
+            assert!(solution.dual.is_empty());
+            let raw_duals = solution.raw_dual.unwrap();
+            assert_eq!(raw_duals.len(), 2);
+            assert_abs_diff_eq!(raw_duals[0], 0.5, epsilon = 1e-12);
+            assert_abs_diff_eq!(raw_duals[1], 1.5, epsilon = 1e-12);
             assert_eq!(solution.iterations, 7);
             assert_abs_diff_eq!(solution.solve_time, 0.25, epsilon = 1e-12);
         }
     }
 
     #[test]
-    fn test_extract_solution_omits_certificates_and_failed_iterates() {
+    fn test_extract_solution_omits_certificates() {
         let (problem, mut result, scalar, _) = extraction_fixture();
         for (status, expected_value) in [
             (SolverStatus::PrimalInfeasible, Some(f64::INFINITY)),
             (SolverStatus::AlmostPrimalInfeasible, Some(f64::INFINITY)),
             (SolverStatus::DualInfeasible, Some(f64::NEG_INFINITY)),
             (SolverStatus::AlmostDualInfeasible, Some(f64::NEG_INFINITY)),
-            (SolverStatus::NumericalError, None),
-            (SolverStatus::InsufficientProgress, None),
-            (SolverStatus::CallbackTerminated, None),
-            (SolverStatus::Unsolved, None),
         ] {
             result.status = status;
-            let solution = extract_solution(&problem, &result);
-            assert_eq!(solution.status, status.into());
+            let solution = extract_solution(&problem, &result).unwrap();
+            assert_eq!(solution.status, solve_status(status).unwrap());
             assert_eq!(solution.value, expected_value, "{status:?}");
             assert!(solution.primal.is_none());
-            assert!(solution.get_value(scalar).is_none());
-            assert!(solution.dual.is_none());
-            assert!(!solution.has_duals());
-            assert!(solution.constraint_dual(0).is_none());
-            assert!(solution.constraint_rows.is_none());
+            assert!(solution.primal(scalar).is_none());
+            assert!(solution.dual.is_empty());
+            assert!(solution.raw_dual.is_none());
+            assert!(solution.compilation.is_none());
             assert_eq!(solution.iterations, 7);
             assert_abs_diff_eq!(solution.solve_time, 0.25, epsilon = 1e-12);
         }
@@ -351,8 +343,8 @@ mod tests {
         let id = ExprId::new();
         let x = LinExpr::variable(id, Shape::scalar());
         let constraints = [
-            ConeConstraint::NonNeg { a: x.clone() },
-            ConeConstraint::NonNeg {
+            ConeConstraint::Nonnegative { a: x.clone() },
+            ConeConstraint::Nonnegative {
                 a: x.add(&LinExpr::scalar(-1.0)),
             },
         ];
@@ -361,13 +353,14 @@ mod tests {
             &constraints,
             &[(id, Shape::scalar())],
         );
-        let solution = solve(&stuffed, &Settings::default());
+        let solution = solve(&stuffed, &Settings::default()).unwrap();
 
         assert_eq!(solution.status, SolveStatus::Optimal);
-        assert!(solution.constraint_rows.is_none());
-        assert!(solution.constraint_dual(0).unwrap().abs() < 1e-6);
-        assert!((solution.constraint_dual(1).unwrap() - 1.0).abs() < 1e-6);
-        assert!(solution.constraint_dual(2).is_none());
+        assert!(solution.compilation.is_none());
+        let raw_duals = solution.raw_dual.unwrap();
+        assert!(raw_duals[0].abs() < 1e-6);
+        assert!((raw_duals[1] - 1.0).abs() < 1e-6);
+        assert_eq!(raw_duals.len(), 2);
     }
 
     #[test]
@@ -379,14 +372,49 @@ mod tests {
 
     #[test]
     fn test_to_clarabel_cones() {
-        let dims = ConeDims {
-            zero: 2,
-            nonneg: 3,
-            soc: vec![4],
-            exp: 0,
-            power: vec![],
+        let cones = to_clarabel_cones(&[
+            Cone::Zero(2),
+            Cone::Nonnegative(3),
+            Cone::SecondOrder(4),
+            Cone::Exponential,
+            Cone::Power(0.5),
+        ]);
+        assert!(matches!(
+            cones.as_slice(),
+            [
+                SupportedConeT::ZeroConeT(2),
+                SupportedConeT::NonnegativeConeT(3),
+                SupportedConeT::SecondOrderConeT(4),
+                SupportedConeT::ExponentialConeT(),
+                SupportedConeT::PowerConeT(0.5),
+            ]
+        ));
+    }
+
+    #[test]
+    fn test_invalid_settings_report_a_solver_setup_error() {
+        let (problem, _, _, _) = extraction_fixture();
+        let check_invalid = |settings| {
+            assert!(matches!(
+                solve(&problem, &settings),
+                Err(CvxError::SolverError(_))
+            ));
         };
-        let cones = to_clarabel_cones(&dims);
-        assert_eq!(cones.len(), 3);
+        for invalid in [f64::NAN, f64::NEG_INFINITY, -1.0, f64::INFINITY] {
+            if invalid != f64::INFINITY {
+                check_invalid(Settings {
+                    time_limit: invalid,
+                    ..Settings::default()
+                });
+            }
+            check_invalid(Settings {
+                tol_gap_abs: invalid,
+                ..Settings::default()
+            });
+            check_invalid(Settings {
+                tol_gap_rel: invalid,
+                ..Settings::default()
+            });
+        }
     }
 }

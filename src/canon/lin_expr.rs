@@ -77,9 +77,11 @@ impl LinExpr {
         }
     }
 
-    /// Check if this is a constant (no variables).
+    /// Indexing or scaling can leave a variable with an all-zero coefficient.
     pub fn is_constant(&self) -> bool {
-        self.coeffs.is_empty()
+        self.coeffs
+            .values()
+            .all(|coefficient| coefficient.values().iter().all(|&value| value == 0.0))
     }
 
     /// Get the output size (flattened).
@@ -267,18 +269,8 @@ impl QuadExpr {
         }
     }
 
-    /// Create a pure quadratic term: `x^T P x` for a single variable.
-    pub fn quadratic(var_id: ExprId, p: CscMatrix<f64>) -> Self {
-        let mut quad_coeffs = HashMap::new();
-        quad_coeffs.insert((var_id, var_id), p);
-        QuadExpr {
-            quad_coeffs,
-            linear: LinExpr::zeros(Shape::scalar()),
-            constant: 0.0,
-        }
-    }
-
     /// Check if this is purely linear (no quadratic terms).
+    #[cfg(test)]
     pub fn is_linear(&self) -> bool {
         self.quad_coeffs.is_empty()
     }
@@ -311,18 +303,6 @@ impl QuadExpr {
             linear: self.linear.scale(scalar),
             constant: self.constant * scalar,
         }
-    }
-
-    /// Get all variable IDs in this expression.
-    pub fn variables(&self) -> Vec<ExprId> {
-        let mut vars: Vec<_> = self.linear.variables();
-        for (v1, v2) in self.quad_coeffs.keys() {
-            vars.push(*v1);
-            vars.push(*v2);
-        }
-        vars.sort_by_key(|id| id.raw());
-        vars.dedup();
-        vars
     }
 }
 

@@ -179,16 +179,13 @@ fn test_sqrt_vector() {
     let obj = sum(&sqrt(&x));
 
     let solution = Problem::maximize(obj)
-        .subject_to([
-            x.le(constant_vec(vec![1.0, 4.0, 9.0])),
-            x.ge(constant(0.01)),
-        ])
+        .subject_to([x.le(constant(vec![1.0, 4.0, 9.0])), x.ge(constant(0.01))])
         .solve()
         .expect("Should solve");
 
     assert_eq!(solution.status, SolveStatus::Optimal);
 
-    if let Some(Array::Dense(x_vals)) = solution.get_value(x.variable_id().unwrap()) {
+    if let Some(Array::Dense(x_vals)) = solution.primal(x.id()) {
         assert!((x_vals[(0, 0)] - 1.0).abs() < TOL);
         assert!((x_vals[(1, 0)] - 4.0).abs() < TOL);
         assert!((x_vals[(2, 0)] - 9.0).abs() < TOL);
@@ -207,7 +204,7 @@ fn test_cumsum_basic() {
     let y = cumsum(&x);
 
     let solution = Problem::minimize(sum(&y))
-        .subject_to([x.eq(constant_vec(vec![1.0, 2.0, 3.0]))])
+        .subject_to([x.eq(constant(vec![1.0, 2.0, 3.0]))])
         .solve()
         .expect("Should solve");
 
@@ -250,7 +247,7 @@ fn test_diag_basic() {
     let d = diag(&x);
 
     let solution = Problem::minimize(trace(&d))
-        .subject_to([x.eq(constant_vec(vec![1.0, 2.0, 3.0]))])
+        .subject_to([x.eq(constant(vec![1.0, 2.0, 3.0]))])
         .solve()
         .expect("Should solve");
 
@@ -262,58 +259,57 @@ fn test_diag_basic() {
 // Dual Values
 
 #[test]
-fn test_dual_values_simple() {
+fn test_dual_values_simple() -> Result<()> {
     // minimize x s.t. x >= 1
     // Optimal: x = 1, dual of constraint = 1 (binding constraint)
     let x = variable(());
 
-    let solution = Problem::minimize(x.clone())
-        .subject_to([x.ge(constant(1.0))])
-        .solve()
-        .expect("Should solve");
+    let problem = Problem::minimize(x.clone()).subject_to([x.ge(constant(1.0))]);
+    let compiled = problem.compile()?;
+    let solution = compiled.solve().expect("Should solve");
 
     assert_eq!(solution.status, SolveStatus::Optimal);
-    assert!(solution.has_duals());
 
-    let duals = solution.duals().unwrap();
+    let duals = compiled.raw_duals(&solution)?;
     assert!(!duals.is_empty(), "Should have dual values");
+    let constraints = problem.constraints();
 
     // The dual of a binding constraint should be positive
-    let dual_0 = solution.constraint_dual(0).unwrap();
+    let dual_0 = constraints[0].dual_value(&solution)?.as_scalar()?;
     assert!(
         dual_0.abs() > TOL,
         "Dual should be non-zero for binding constraint"
     );
+    Ok(())
 }
 
 #[test]
-fn test_dual_values_shadow_price() {
+fn test_dual_values_shadow_price() -> Result<()> {
     // minimize x + y s.t. x + y >= 10, x >= 0, y >= 0
     // Shadow price of x+y>=10 should be 1
     let x = variable(());
     let y = variable(());
 
-    let solution = Problem::minimize(&x + &y)
-        .subject_to([
-            (&x + &y).ge(constant(10.0)),
-            x.ge(constant(0.0)),
-            y.ge(constant(0.0)),
-        ])
-        .solve()
-        .expect("Should solve");
+    let problem = Problem::minimize(&x + &y).subject_to([
+        (&x + &y).ge(constant(10.0)),
+        x.ge(constant(0.0)),
+        y.ge(constant(0.0)),
+    ]);
+    let compiled = problem.compile()?;
+    let solution = compiled.solve().expect("Should solve");
 
     assert_eq!(solution.status, SolveStatus::Optimal);
+    let constraints = problem.constraints();
 
-    let shadow_price = solution.constraint_dual(0).expect("missing shadow price");
+    let shadow_price = constraints[0].dual_value(&solution)?.as_scalar()?;
     assert!((shadow_price - 1.0).abs() < TOL);
+    Ok(())
 }
 
 // DCP Verification Tests
 
 #[test]
 fn test_exp_dcp_rules() {
-    use cvxrust::dcp::Curvature;
-
     let x = variable(());
     let e = exp(&x);
 
@@ -323,8 +319,6 @@ fn test_exp_dcp_rules() {
 
 #[test]
 fn test_log_dcp_rules() {
-    use cvxrust::dcp::Curvature;
-
     let x = variable(());
     let l = log(&x);
 
@@ -398,7 +392,11 @@ fn test_power_sign_and_shape() {
             assert_eq!(expression.sign(), Sign::Nonnegative);
             assert_eq!(expression.shape(), shape);
         }
-        for input in [x.clone(), x.clone().nonneg(), x.nonpos()] {
+        for input in [
+            x,
+            VariableBuilder::new(shape.clone()).nonneg().build(),
+            VariableBuilder::new(shape.clone()).nonpos().build(),
+        ] {
             let expression = power(&input, 1.0);
             assert_eq!(expression.sign(), input.sign());
             assert_eq!(expression.shape(), shape);
@@ -420,8 +418,6 @@ fn test_power_nonfinite_exponent_metadata() {
 
 #[test]
 fn test_cumsum_dcp() {
-    use cvxrust::dcp::Curvature;
-
     let x = variable(3);
     let cs = cumsum(&x);
 
@@ -431,8 +427,6 @@ fn test_cumsum_dcp() {
 
 #[test]
 fn test_diag_dcp() {
-    use cvxrust::dcp::Curvature;
-
     let x = variable(3);
     let d = diag(&x);
 

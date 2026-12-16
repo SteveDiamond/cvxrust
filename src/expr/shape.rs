@@ -12,7 +12,7 @@ SPDX-License-Identifier: Apache-2.0
 
 use std::fmt;
 
-/// Shape of an expression (row-major like NumPy).
+/// Dimensions of a scalar, vector, or matrix expression.
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Shape(Vec<usize>);
 
@@ -52,6 +52,22 @@ impl Shape {
             return Err(crate::CvxError::InvalidProblem(format!(
                 "Expected a scalar, vector, or matrix, got dimensions {:?}",
                 self.dims()
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_storage(&self) -> crate::Result<()> {
+        self.validate_rank()?;
+        // A reduction of an empty matrix can still need one entry per row or column.
+        if self
+            .rows()
+            .max(1)
+            .checked_mul(self.cols().max(1))
+            .is_none_or(|size| std::alloc::Layout::array::<f64>(size).is_err())
+        {
+            return Err(crate::CvxError::InvalidProblem(format!(
+                "Shape {self} is too large to represent"
             )));
         }
         Ok(())
@@ -165,6 +181,15 @@ impl Shape {
                 "cannot matrix-multiply shapes {self} and {other}"
             ))
         })
+    }
+
+    pub(crate) fn try_dense_matmul(&self, other: &Shape) -> crate::Result<Shape> {
+        let shape = self.try_matmul(other)?;
+        // Evaluation materializes both operands even for an empty product.
+        self.validate_storage()?;
+        other.validate_storage()?;
+        shape.validate_storage()?;
+        Ok(shape)
     }
 
     /// Return the result shape for cvxrust element-wise affine broadcasting.

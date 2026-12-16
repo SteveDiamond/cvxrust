@@ -26,7 +26,7 @@ fn main() -> Result<()> {
     let x = variable(2);
 
     // Objective: ||x - [3, 2]||^2
-    let target = constant_vec(vec![3.0, 2.0]);
+    let target = constant(vec![3.0, 2.0]);
     let objective = sum_squares(&(&x - &target));
 
     // Solve

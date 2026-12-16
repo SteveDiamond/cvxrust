@@ -8,54 +8,65 @@ SPDX-License-Identifier: Apache-2.0
 //! These atoms have specific curvature properties (convex or concave)
 //! and require DCP composition rules to be applied correctly.
 
-use std::sync::Arc;
-
 use crate::atoms::broadcast::broadcast_elementwise_exprs;
-use crate::expr::Expr;
+use crate::expr::{Expr, ExprKind, InducedNorm};
 
 // Norms (all convex)
 
-/// L1 norm of the flattened entries: `||vec(x)||_1`.
+/// Sum of absolute entries, including for a matrix.
 ///
-/// Properties:
-/// - Curvature: Convex
-/// - Sign: Non-negative
-/// - Monotonicity: Increasing for `x >= 0`, decreasing for `x <= 0`
+/// For the maximum absolute column sum, use [`norm`] with `p = 1.0`.
 pub fn norm1(x: &Expr) -> Expr {
-    Expr::Norm1(Arc::new(x.clone()))
+    Expr::new(ExprKind::Norm1(x.clone()))
 }
 
-/// Euclidean norm of the flattened entries: `||vec(x)||_2`.
-/// For matrices, this is the Frobenius norm.
-///
-/// Properties:
-/// - Curvature: Convex
-/// - Sign: Non-negative
-/// - Monotonicity: Increasing for `x >= 0`, decreasing for `x <= 0`
-pub fn norm2(x: &Expr) -> Expr {
-    Expr::Norm2(Arc::new(x.clone()))
-}
-
-/// Largest absolute entry: `||vec(x)||_{inf}`.
-///
-/// Properties:
-/// - Curvature: Convex
-/// - Sign: Non-negative
-/// - Monotonicity: Increasing for `x >= 0`, decreasing for `x <= 0`
-pub fn norm_inf(x: &Expr) -> Expr {
-    Expr::NormInf(Arc::new(x.clone()))
-}
-
-/// p-norm of the flattened entries: `(sum_i |x_i|^p)^(1/p)`.
-///
-/// For `p >= 1`, this is convex. We support:
-/// - `p = 1`: L1 norm
-/// - `p = 2`: L2 norm
-/// - `p = f64::INFINITY`: Infinity norm
+/// Euclidean norm of a vector, row or column. The norm of a scalar is its
+/// absolute value.
 ///
 /// # Panics
 ///
-/// Panics if p is not 1, 2, or infinity. Use `try_norm()` for explicit error handling.
+/// Panics for matrices with multiple rows and columns. Their spectral norm
+/// is unsupported. Use [`norm_fro`] for the Euclidean norm of all entries.
+pub fn norm2(x: &Expr) -> Expr {
+    // Defer malformed operands to the usual evaluation and validation checks.
+    if let Ok(shape) = x.try_shape() {
+        assert!(
+            !shape.is_matrix() || shape.rows() <= 1 || shape.cols() <= 1,
+            "matrix spectral norm is unsupported"
+        );
+    }
+    norm_fro(x)
+}
+
+/// Frobenius norm `||X||_F`, the Euclidean norm of all entries.
+///
+/// This also accepts vectors and scalars. An empty input has norm zero.
+pub fn norm_fro(x: &Expr) -> Expr {
+    Expr::new(ExprKind::Norm2(x.clone()))
+}
+
+/// Largest absolute entry, including for a matrix.
+///
+/// For the maximum absolute row sum, use [`norm`] with `p = f64::INFINITY`.
+pub fn norm_inf(x: &Expr) -> Expr {
+    Expr::new(ExprKind::NormInf(x.clone()))
+}
+
+/// Vector p-norm or induced matrix norm.
+///
+/// | `p` | Vector | Matrix |
+/// | --- | --- | --- |
+/// | `1.0` | Sum of absolute entries | Maximum absolute column sum |
+/// | `2.0` | Euclidean norm | Spectral norm for a single row or column |
+/// | `f64::INFINITY` | Largest absolute entry | Maximum absolute row sum |
+///
+/// The norm of a scalar is its absolute value. Empty inputs have norm zero.
+/// Use [`norm_fro`] for the Euclidean norm of all matrix entries.
+///
+/// # Panics
+///
+/// Panics if `p` is unsupported, or if `p = 2.0` and the matrix has multiple
+/// rows and columns.
 ///
 /// # Example
 ///
@@ -63,32 +74,31 @@ pub fn norm_inf(x: &Expr) -> Expr {
 /// use cvxrust::prelude::*;
 ///
 /// let x = variable(5);
-/// let n = norm(&x, 2.0);  // Same as norm2(&x)
+/// let length = norm(&x, 2.0);
+/// let a = variable((3, 4));
+/// let max_column_sum = norm(&a, 1.0);
+/// let frobenius = norm_fro(&a);
 /// ```
 pub fn norm(x: &Expr, p: f64) -> Expr {
-    try_norm(x, p).expect("unsupported norm p-value")
-}
-
-/// General p-norm, returning an error for unsupported p values.
-///
-/// This is the fallible version of `norm()`. Use this when you need
-/// explicit error handling for the p parameter.
-///
-/// # Errors
-///
-/// Returns an error if p is not 1, 2, or infinity.
-pub fn try_norm(x: &Expr, p: f64) -> crate::Result<Expr> {
-    if p == 1.0 {
-        Ok(norm1(x))
-    } else if p == 2.0 {
-        Ok(norm2(x))
-    } else if p.is_infinite() {
-        Ok(norm_inf(x))
-    } else {
-        Err(crate::CvxError::InvalidProblem(format!(
-            "norm p={} is not supported; use p=1, 2, or inf",
-            p
-        )))
+    if p == 2.0 {
+        return norm2(x);
+    }
+    // Columns use the vector norms. For a single row the two orders swap.
+    // Reduce empty inputs directly to keep the domains of their operands.
+    let matrix = x
+        .try_shape()
+        .ok()
+        .filter(|s| s.is_matrix() && s.rows() > 0 && s.cols() > 1);
+    match (p, matrix) {
+        (1.0, Some(s)) if s.rows() == 1 => norm_inf(x),
+        (1.0, Some(_)) => Expr::new(ExprKind::InducedNorm(x.clone(), InducedNorm::One)),
+        (1.0, None) => norm1(x),
+        (f64::INFINITY, Some(s)) if s.rows() == 1 => norm1(x),
+        (f64::INFINITY, Some(_)) => {
+            Expr::new(ExprKind::InducedNorm(x.clone(), InducedNorm::Infinity))
+        }
+        (f64::INFINITY, None) => norm_inf(x),
+        _ => panic!("unsupported norm order {p}, expected 1, 2 or positive infinity"),
     }
 }
 
@@ -101,7 +111,7 @@ pub fn try_norm(x: &Expr, p: f64) -> crate::Result<Expr> {
 /// - Sign: Non-negative
 /// - Monotonicity: Increasing for `x >= 0`, decreasing for `x <= 0`
 pub fn abs(x: &Expr) -> Expr {
-    Expr::Abs(Arc::new(x.clone()))
+    Expr::new(ExprKind::Abs(x.clone()))
 }
 
 /// Positive part: `max(x, 0)` (element-wise).
@@ -111,7 +121,7 @@ pub fn abs(x: &Expr) -> Expr {
 /// - Sign: Non-negative
 /// - Monotonicity: Increasing
 pub fn pos(x: &Expr) -> Expr {
-    Expr::Pos(Arc::new(x.clone()))
+    Expr::new(ExprKind::Pos(x.clone()))
 }
 
 /// Negative part: `max(-x, 0)` (element-wise).
@@ -121,55 +131,45 @@ pub fn pos(x: &Expr) -> Expr {
 /// - Sign: Non-negative
 /// - Monotonicity: Decreasing
 pub fn neg_part(x: &Expr) -> Expr {
-    Expr::NegPart(Arc::new(x.clone()))
+    Expr::new(ExprKind::NegPart(x.clone()))
 }
 
 // Maximum and minimum
 
-/// Maximum of expressions (element-wise if same shape).
+/// Elementwise maximum of expressions, with broadcasting.
 ///
-/// Properties:
-/// - Curvature: Convex (when all arguments are convex)
-/// - Sign: Depends on arguments
-/// - Monotonicity: Increasing in all arguments
-pub fn maximum(exprs: Vec<Expr>) -> Expr {
-    if exprs.is_empty() {
-        panic!("maximum requires at least one expression");
-    }
+/// # Panics
+///
+/// Panics on an empty input or incompatible shapes.
+pub fn maximum(exprs: impl IntoIterator<Item = Expr>) -> Expr {
+    let exprs: Vec<_> = exprs.into_iter().collect();
+    assert!(
+        !exprs.is_empty(),
+        "maximum requires at least one expression"
+    );
     if exprs.len() == 1 {
         return exprs.into_iter().next().unwrap();
     }
-
     let (_, exprs) = broadcast_elementwise_exprs(exprs);
-    Expr::Maximum(exprs.into_iter().map(Arc::new).collect())
+    Expr::new(ExprKind::Maximum(exprs))
 }
 
-/// Maximum of two expressions.
-pub fn max2(a: &Expr, b: &Expr) -> Expr {
-    maximum(vec![a.clone(), b.clone()])
-}
-
-/// Minimum of expressions (element-wise if same shape).
+/// Elementwise minimum of expressions, with broadcasting.
 ///
-/// Properties:
-/// - Curvature: Concave (when all arguments are concave)
-/// - Sign: Depends on arguments
-/// - Monotonicity: Increasing in all arguments
-pub fn minimum(exprs: Vec<Expr>) -> Expr {
-    if exprs.is_empty() {
-        panic!("minimum requires at least one expression");
-    }
+/// # Panics
+///
+/// Panics on an empty input or incompatible shapes.
+pub fn minimum(exprs: impl IntoIterator<Item = Expr>) -> Expr {
+    let exprs: Vec<_> = exprs.into_iter().collect();
+    assert!(
+        !exprs.is_empty(),
+        "minimum requires at least one expression"
+    );
     if exprs.len() == 1 {
         return exprs.into_iter().next().unwrap();
     }
-
     let (_, exprs) = broadcast_elementwise_exprs(exprs);
-    Expr::Minimum(exprs.into_iter().map(Arc::new).collect())
-}
-
-/// Minimum of two expressions.
-pub fn min2(a: &Expr, b: &Expr) -> Expr {
-    minimum(vec![a.clone(), b.clone()])
+    Expr::new(ExprKind::Minimum(exprs))
 }
 
 // Quadratic atoms
@@ -188,7 +188,7 @@ pub fn min2(a: &Expr, b: &Expr) -> Expr {
 /// set to zero for solving; evaluation uses the original `P`. This correction
 /// changes values by at most `tau * ||x||_2^2`, apart from floating-point error.
 pub fn quad_form(x: &Expr, p: &Expr) -> Expr {
-    Expr::QuadForm(Arc::new(x.clone()), Arc::new(p.clone()))
+    Expr::new(ExprKind::QuadForm(x.clone(), p.clone()))
 }
 
 /// Sum of squares of all entries.
@@ -202,7 +202,7 @@ pub fn quad_form(x: &Expr, p: &Expr) -> Expr {
 ///
 /// For affine vectors, this is equivalent to `quad_form(x, I)` with identity `I`.
 pub fn sum_squares(x: &Expr) -> Expr {
-    Expr::SumSquares(Arc::new(x.clone()))
+    Expr::new(ExprKind::SumSquares(x.clone()))
 }
 
 /// Sum of squares of all entries of `x`, divided by scalar `y`.
@@ -214,21 +214,21 @@ pub fn sum_squares(x: &Expr) -> Expr {
 ///
 /// This is a perspective function and is jointly convex in (x, y).
 pub fn quad_over_lin(x: &Expr, y: &Expr) -> Expr {
-    Expr::QuadOverLin(Arc::new(x.clone()), Arc::new(y.clone()))
+    Expr::new(ExprKind::QuadOverLin(x.clone(), y.clone()))
 }
 
 /// Exponential function (elementwise): `exp(x)`.
 ///
 /// Convex when x is affine.
 pub fn exp(x: &Expr) -> Expr {
-    Expr::Exp(Arc::new(x.clone()))
+    Expr::new(ExprKind::Exp(x.clone()))
 }
 
 /// Natural logarithm (elementwise): `log(x)`.
 ///
 /// Concave when x is concave (and positive).
 pub fn log(x: &Expr) -> Expr {
-    Expr::Log(Arc::new(x.clone()))
+    Expr::new(ExprKind::Log(x.clone()))
 }
 
 /// Entropy (elementwise): `-x * log(x)`.
@@ -236,7 +236,7 @@ pub fn log(x: &Expr) -> Expr {
 /// Concave when x is affine (and positive).
 /// Note: v1.0 implementation is simplified for scalar/small vectors.
 pub fn entropy(x: &Expr) -> Expr {
-    Expr::Entropy(Arc::new(x.clone()))
+    Expr::new(ExprKind::Entropy(x.clone()))
 }
 
 /// Power function (elementwise): `x^p`.
@@ -258,7 +258,7 @@ pub fn entropy(x: &Expr) -> Expr {
 /// assert_eq!(sqrt(&log(&x)).curvature(), Curvature::Concave);
 /// ```
 pub fn power(x: &Expr, p: f64) -> Expr {
-    Expr::Power(Arc::new(x.clone()), p)
+    Expr::new(ExprKind::Power(x.clone(), p))
 }
 
 /// Square root: `sqrt(x) = x^(0.5)`.
@@ -271,8 +271,142 @@ pub fn sqrt(x: &Expr) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atoms::{promote, transpose};
     use crate::dcp::Curvature;
-    use crate::expr::variable;
+    use crate::expr::{Shape, constant, variable};
+    use crate::sparse::dense_to_csc;
+    use crate::{Problem, Result, SolveStatus};
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
+    use nalgebra::DMatrix;
+
+    // Maximizing t with ||t X|| <= ||X|| must give t = 1 for every nonzero X.
+    fn check_norm(t: &Expr, expr: Expr, expected: f64) -> Result<()> {
+        assert!(expr.shape().is_scalar());
+        assert!(expr.is_nonneg());
+        assert_eq!(expr.curvature(), Curvature::Convex);
+        let solution = Problem::maximize(t.clone())
+            .subject_to([expr.le(expected)])
+            .solve()?;
+        assert_eq!(solution.status, SolveStatus::Optimal);
+        assert_abs_diff_eq!(solution.value.unwrap(), 1.0, epsilon = 1e-6);
+        assert_abs_diff_eq!(
+            expr.value(&solution)?.as_scalar()?,
+            expected,
+            epsilon = 1e-6
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn matrix_norms_distinguish_rows_columns_and_entries() -> Result<()> {
+        let t = variable(());
+        let entries = vec![1.0, -4.0, -2.0, 5.0, 3.0, -6.0];
+        let x = &t * constant(DMatrix::from_vec(2, 3, entries));
+        let xt = transpose(&x);
+        // Absolute column sums are 5, 7, 9. Absolute row sums are 6, 15.
+        for (expr, expected) in [
+            (norm(&x, 1.0), 9.0),
+            (norm(&x, f64::INFINITY), 15.0),
+            (norm(&xt, 1.0), 15.0),
+            (norm(&xt, f64::INFINITY), 9.0),
+            (norm1(&x), 21.0),
+            (norm_inf(&x), 6.0),
+            (norm_fro(&x), 91.0_f64.sqrt()),
+        ] {
+            check_norm(&t, expr, expected)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vector_and_single_axis_norms() -> Result<()> {
+        let col = DMatrix::from_vec(2, 1, vec![-3.0, 4.0]);
+        for (values, one, two, inf) in [
+            (constant(-3.0), 3.0, 3.0, 3.0),
+            (constant(vec![-3.0, 4.0]), 7.0, 5.0, 4.0),
+            (constant(col.transpose()), 4.0, 5.0, 7.0),
+            (constant(col), 7.0, 5.0, 4.0),
+            (constant(DMatrix::from_element(1, 1, -3.0)), 3.0, 3.0, 3.0),
+        ] {
+            let t = variable(());
+            let x = &t * values;
+            check_norm(&t, norm(&x, 1.0), one)?;
+            check_norm(&t, norm(&x, 2.0), two)?;
+            check_norm(&t, norm(&x, f64::INFINITY), inf)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_norms_preserve_their_variables() -> Result<()> {
+        for shape in [
+            Shape::vector(0),
+            Shape::matrix(0, 0),
+            Shape::matrix(0, 3),
+            Shape::matrix(3, 0),
+        ] {
+            let x = variable(shape);
+            for expr in [
+                norm(&x, 1.0),
+                norm(&x, 2.0),
+                norm(&x, f64::INFINITY),
+                norm_fro(&x),
+            ] {
+                assert_eq!(expr.variables(), x.variables());
+                let solution = Problem::minimize(expr.clone()).solve()?;
+                assert_eq!(solution.status, SolveStatus::Optimal);
+                assert_abs_diff_eq!(solution.value.unwrap(), 0.0, epsilon = 1e-6);
+                assert_abs_diff_eq!(expr.value(&solution)?.as_scalar()?, 0.0, epsilon = 1e-6);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn matrix_norms_retain_infeasible_domains() -> Result<()> {
+        let invalid = power(&log(&constant(-1.0)), 0.0);
+        for shape in [(2, 3), (0, 3), (3, 0)] {
+            let x = promote(&invalid, shape);
+            for expr in [norm(&x, 1.0), norm(&x, f64::INFINITY), norm_fro(&x)] {
+                let solution = Problem::minimize(expr).solve()?;
+                assert_eq!(solution.status, SolveStatus::Infeasible);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn frobenius_norm_handles_extreme_scales() -> Result<()> {
+        let solution = Problem::minimize(constant(0.0)).solve()?;
+        for scale in [1e-200, 1e200] {
+            let matrix = DMatrix::from_vec(2, 2, vec![3.0 * scale, 0.0, 0.0, -4.0 * scale]);
+            for x in [constant(dense_to_csc(&matrix)), constant(matrix)] {
+                let value = norm_fro(&x).value(&solution)?.as_scalar()?;
+                assert_relative_eq!(value, 5.0 * scale, epsilon = 0.0, max_relative = 1e-14);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_norm_orders_panic() {
+        let x = variable(3);
+        for p in [0.0, -1.0, 3.0, f64::NEG_INFINITY, f64::NAN] {
+            assert!(std::panic::catch_unwind(|| norm(&x, p)).is_err());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "matrix spectral norm is unsupported")]
+    fn norm2_rejects_matrix_spectral_norm() {
+        norm2(&variable((2, 3)));
+    }
+
+    #[test]
+    #[should_panic(expected = "matrix spectral norm is unsupported")]
+    fn norm_rejects_matrix_spectral_norm() {
+        norm(&variable((2, 3)), 2.0);
+    }
 
     #[test]
     fn test_norm2_convex() {
@@ -307,7 +441,7 @@ mod tests {
     fn test_maximum_convex() {
         let x = variable(5);
         let y = variable(5);
-        let m = maximum(vec![x, y]);
+        let m = maximum([x, y]);
         assert_eq!(m.curvature(), Curvature::Convex);
     }
 
@@ -321,6 +455,7 @@ mod tests {
     fn test_maximum_single_expression_is_identity() {
         let x = variable(5);
         let m = maximum(vec![x.clone()]);
+        assert_eq!(m.id(), x.id());
         assert_eq!(m.shape(), x.shape());
         assert_eq!(m.variables(), x.variables());
     }
@@ -330,7 +465,7 @@ mod tests {
         let x = variable(5);
         let y = variable(());
         let m = maximum(vec![x, y]);
-        assert_eq!(m.shape(), crate::expr::Shape::vector(5));
+        assert_eq!(m.shape(), Shape::vector(5));
     }
 
     #[test]
@@ -340,14 +475,11 @@ mod tests {
         let z = variable(());
         let m = maximum(vec![x, y, z]);
 
-        match m {
-            Expr::Maximum(args) => {
+        match m.kind() {
+            ExprKind::Maximum(args) => {
                 assert_eq!(args.len(), 3);
-                assert!(
-                    args.iter()
-                        .all(|arg| arg.shape() == crate::expr::Shape::vector(5))
-                );
-                assert!(!matches!(&*args[0], Expr::Maximum(_)));
+                assert!(args.iter().all(|arg| arg.shape() == Shape::vector(5)));
+                assert!(!matches!(args[0].kind(), ExprKind::Maximum(_)));
             }
             _ => panic!("expected maximum expression"),
         }
@@ -363,9 +495,7 @@ mod tests {
 
     #[test]
     fn test_minimum_concave() {
-        let x = variable(5);
-        let y = variable(5);
-        let m = minimum(vec![x, y]);
+        let m = minimum((0..2).map(|_| variable(5)));
         assert_eq!(m.curvature(), Curvature::Concave);
     }
 
@@ -379,6 +509,7 @@ mod tests {
     fn test_minimum_single_expression_is_identity() {
         let x = variable(5);
         let m = minimum(vec![x.clone()]);
+        assert_eq!(m.id(), x.id());
         assert_eq!(m.shape(), x.shape());
         assert_eq!(m.variables(), x.variables());
     }
@@ -388,7 +519,7 @@ mod tests {
         let x = variable(5);
         let y = variable(());
         let m = minimum(vec![x, y]);
-        assert_eq!(m.shape(), crate::expr::Shape::vector(5));
+        assert_eq!(m.shape(), Shape::vector(5));
     }
 
     #[test]
@@ -398,14 +529,11 @@ mod tests {
         let z = variable(());
         let m = minimum(vec![x, y, z]);
 
-        match m {
-            Expr::Minimum(args) => {
+        match m.kind() {
+            ExprKind::Minimum(args) => {
                 assert_eq!(args.len(), 3);
-                assert!(
-                    args.iter()
-                        .all(|arg| arg.shape() == crate::expr::Shape::vector(5))
-                );
-                assert!(!matches!(&*args[0], Expr::Minimum(_)));
+                assert!(args.iter().all(|arg| arg.shape() == Shape::vector(5)));
+                assert!(!matches!(args[0].kind(), ExprKind::Minimum(_)));
             }
             _ => panic!("expected minimum expression"),
         }
@@ -429,10 +557,9 @@ mod tests {
 
     #[test]
     fn test_quad_form_psd() {
-        use nalgebra::DMatrix;
         let x = variable(2);
         // Identity matrix is PSD
-        let p = crate::expr::constant_dmatrix(DMatrix::identity(2, 2));
+        let p = constant(DMatrix::identity(2, 2));
         let q = quad_form(&x, &p);
         assert_eq!(q.curvature(), Curvature::Convex);
     }

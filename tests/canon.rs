@@ -21,7 +21,7 @@ fn test_sum_squares_scalar_constrained() -> Result<()> {
     let residual = x.clone() - constant(3.0);
 
     let sol = Problem::minimize(sum_squares(&residual))
-        .constraint(constraint!(x <= 1.0))
+        .subject_to([constraint!(x <= 1.0)])
         .solve()
         .unwrap();
     assert_eq!(sol.status, SolveStatus::Optimal);
@@ -52,10 +52,10 @@ fn test_sum_squares_vector_constrained() -> Result<()> {
     // True optimum: x^* = [2, 2],  obj^* = (2-3)^2 + (2-4)^2 = 5
     // Old bug would report: sqrt(5) ~= 2.236
     let x = variable(2);
-    let residual = x.clone() - constant_vec(vec![3.0, 4.0]);
+    let residual = x.clone() - constant(vec![3.0, 4.0]);
 
     let sol = Problem::minimize(sum_squares(&residual))
-        .constraint(constraint!(x <= 2.0))
+        .subject_to([constraint!(x <= 2.0)])
         .solve()
         .unwrap();
     assert_eq!(sol.status, SolveStatus::Optimal);
@@ -87,13 +87,13 @@ fn test_sum_squares_matmul_constrained() -> Result<()> {
     // Unconstrained LS: x^* = 3, obj^* = (3-2)^2 + (3-4)^2 = 2
     // With x <= 1: x^* = 1, residual = [-1, -3], obj^* = 1 + 9 = 10
     // Old bug would report: sqrt(10) ~= 3.162
-    let a = constant_matrix(vec![1.0, 1.0], 2, 1);
-    let b = constant_vec(vec![2.0, 4.0]);
+    let a = constant(DMatrix::from_vec(2, 1, vec![1.0, 1.0]));
+    let b = constant(vec![2.0, 4.0]);
     let x = variable(());
     let residual = matmul(&a, &x) - &b;
 
     let sol = Problem::minimize(sum_squares(&residual))
-        .constraint(constraint!(x <= 1.0))
+        .subject_to([constraint!(x <= 1.0)])
         .solve()
         .unwrap();
     assert_eq!(sol.status, SolveStatus::Optimal);
@@ -224,7 +224,7 @@ fn test_power_two_is_elementwise() {
     let x = variable(2);
 
     let sol = Problem::maximize(sum(&x))
-        .subject_to([power(&x, 2.0).le(constant_vec(vec![1.0, 4.0])), x.ge(0.0)])
+        .subject_to([power(&x, 2.0).le(constant(vec![1.0, 4.0])), x.ge(0.0)])
         .solve()
         .expect("problem should solve");
     assert_eq!(sol.status, SolveStatus::Optimal);
@@ -242,8 +242,8 @@ fn test_power_two_is_elementwise() {
 #[test]
 fn test_extract_element_matrix_constants_use_column_major_order() {
     let x = variable((2, 2));
-    let offset = constant_dmatrix(DMatrix::from_row_slice(2, 2, &[0.0, 10.0, 20.0, 30.0]));
-    let upper_sq = constant_dmatrix(DMatrix::from_row_slice(2, 2, &[1.0, 4.0, 25.0, 49.0]));
+    let offset = constant(DMatrix::from_row_slice(2, 2, &[0.0, 10.0, 20.0, 30.0]));
+    let upper_sq = constant(DMatrix::from_row_slice(2, 2, &[1.0, 4.0, 25.0, 49.0]));
 
     let sol = Problem::maximize(sum(&x))
         .subject_to([power(&(&x + &offset), 2.0).le(upper_sq)])
@@ -266,7 +266,7 @@ fn test_sum_axis_constraints_are_not_total_sum() {
     let x = variable((2, 2));
 
     let sol = Problem::minimize(sum(&x))
-        .subject_to([x.ge(0.0), sum_axis(&x, 0).eq(constant_vec(vec![1.0, 2.0]))])
+        .subject_to([x.ge(0.0), sum_axis(&x, 0).eq(constant(vec![1.0, 2.0]))])
         .solve()
         .expect("problem should solve");
     assert_eq!(sol.status, SolveStatus::Optimal);
@@ -285,7 +285,7 @@ fn test_sum_axis_one_constraints_are_not_total_sum() {
     let x = variable((2, 2));
 
     let sol = Problem::minimize(sum(&x))
-        .subject_to([x.ge(0.0), sum_axis(&x, 1).eq(constant_vec(vec![1.0, 2.0]))])
+        .subject_to([x.ge(0.0), sum_axis(&x, 1).eq(constant(vec![1.0, 2.0]))])
         .solve()
         .expect("problem should solve");
     assert_eq!(sol.status, SolveStatus::Optimal);
@@ -325,7 +325,7 @@ fn test_scalar_affine_broadcasts_in_vector_constraint() -> Result<()> {
 #[test]
 fn test_constant_vector_times_scalar_affine_broadcasts() {
     let y = variable(());
-    let weighted = constant_vec(vec![2.0, 3.0]) * y.clone();
+    let weighted = constant(vec![2.0, 3.0]) * y.clone();
 
     let sol = Problem::maximize(sum(&weighted))
         .subject_to([y.eq(1.0)])
@@ -408,15 +408,15 @@ fn test_maximum_minimum_accept_vector_and_column_shapes() {
         minimum(vec![x.clone(), y.clone()]).shape(),
         Shape::vector(3)
     );
-    assert_eq!(max2(&x, &y).shape(), Shape::vector(3));
-    assert_eq!(min2(&x, &y).shape(), Shape::vector(3));
+    assert_eq!(maximum([x.clone(), y.clone()]).shape(), Shape::vector(3));
+    assert_eq!(minimum([x.clone(), y.clone()]).shape(), Shape::vector(3));
 }
 
 #[test]
 fn test_vstack_matrix_constraint_uses_column_major_interleaving() -> Result<()> {
     let x = variable((2, 2));
     let y = variable((1, 2));
-    let target = constant_dmatrix(DMatrix::from_row_slice(
+    let target = constant(DMatrix::from_row_slice(
         3,
         2,
         &[1.0, 4.0, 2.0, 5.0, 3.0, 6.0],

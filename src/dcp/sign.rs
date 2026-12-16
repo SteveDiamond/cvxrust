@@ -8,12 +8,10 @@ SPDX-License-Identifier: Apache-2.0
 //! This module tracks whether expressions are non-negative, non-positive,
 //! or have unknown sign. Sign information is used in DCP composition rules.
 
-use std::sync::Arc;
-
-use crate::expr::Expr;
 use crate::expr::eval::{ConstantEvaluation, evaluate_constant};
 use crate::expr::power::PowerKind;
 use crate::expr::semidefinite::{self, Definiteness};
+use crate::expr::{Expr, ExprKind};
 
 /// Sign of an expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,9 +93,9 @@ impl Expr {
                 ConstantEvaluation::InvalidDomain => Sign::Unknown,
             };
         }
-        match self {
+        match self.kind() {
             // Leaves
-            Expr::Variable(v) => {
+            ExprKind::Variable(v) => {
                 if v.nonneg {
                     Sign::Nonnegative
                 } else if v.nonpos {
@@ -106,31 +104,34 @@ impl Expr {
                     Sign::Unknown
                 }
             }
-            Expr::Constant(c) => array_sign(&c.value),
+            ExprKind::Constant(c) => array_sign(&c.value),
 
             // Affine operations
-            Expr::Add(a, b) => add_sign(a.sign(), b.sign()),
-            Expr::Neg(a) => a.sign().negate(),
-            Expr::Mul(a, b) => mul_sign(a.sign(), b.sign()),
-            Expr::MatMul(a, b) => {
+            ExprKind::Add(a, b) => add_sign(a.sign(), b.sign()),
+            ExprKind::Neg(a) => a.sign().negate(),
+            ExprKind::Mul(a, b) => mul_sign(a.sign(), b.sign()),
+            ExprKind::MatMul(a, b) => {
                 // Each entry sums products with the same inferred sign.
                 mul_sign(a.sign(), b.sign())
             }
-            Expr::Sum(a, _) => a.sign(),
-            Expr::Promote(a, _) => a.sign(),
-            Expr::Reshape(a, _) => a.sign(),
-            Expr::Index(a, _) => a.sign(),
-            Expr::VStack(exprs) => combine_signs(exprs),
-            Expr::HStack(exprs) => combine_signs(exprs),
-            Expr::Transpose(a) => a.sign(),
-            Expr::Trace(a) => a.sign(),
+            ExprKind::Sum(a, _) => a.sign(),
+            ExprKind::Promote(a, _) => a.sign(),
+            ExprKind::Reshape(a, _) => a.sign(),
+            ExprKind::Index(a, _) => a.sign(),
+            ExprKind::VStack(exprs) => combine_signs(exprs),
+            ExprKind::HStack(exprs) => combine_signs(exprs),
+            ExprKind::Transpose(a) => a.sign(),
+            ExprKind::Trace(a) => a.sign(),
 
             // Nonlinear atoms with known signs
-            Expr::Norm1(_) | Expr::Norm2(_) | Expr::NormInf(_) => Sign::Nonnegative,
-            Expr::Abs(_) => Sign::Nonnegative,
-            Expr::Pos(_) => Sign::Nonnegative,
-            Expr::NegPart(_) => Sign::Nonnegative,
-            Expr::Maximum(exprs) => {
+            ExprKind::Norm1(_)
+            | ExprKind::Norm2(_)
+            | ExprKind::NormInf(_)
+            | ExprKind::InducedNorm(..) => Sign::Nonnegative,
+            ExprKind::Abs(_) => Sign::Nonnegative,
+            ExprKind::Pos(_) => Sign::Nonnegative,
+            ExprKind::NegPart(_) => Sign::Nonnegative,
+            ExprKind::Maximum(exprs) => {
                 // max is nonneg if any arg is nonneg
                 if exprs.iter().any(|e| e.sign().is_nonneg()) {
                     Sign::Nonnegative
@@ -140,7 +141,7 @@ impl Expr {
                     Sign::Unknown
                 }
             }
-            Expr::Minimum(exprs) => {
+            ExprKind::Minimum(exprs) => {
                 // min is nonpos if any arg is nonpos
                 if exprs.iter().any(|e| e.sign().is_nonpos()) {
                     Sign::Nonpositive
@@ -150,7 +151,7 @@ impl Expr {
                     Sign::Unknown
                 }
             }
-            Expr::QuadForm(_, p) => {
+            ExprKind::QuadForm(_, p) => {
                 // x^T P x is nonneg if P is PSD, nonpos if P is NSD
                 match p
                     .constant_value()
@@ -163,31 +164,31 @@ impl Expr {
                     _ => Sign::Unknown,
                 }
             }
-            Expr::SumSquares(_) => Sign::Nonnegative,
-            Expr::QuadOverLin(_, _) => Sign::Nonnegative,
+            ExprKind::SumSquares(_) => Sign::Nonnegative,
+            ExprKind::QuadOverLin(_, _) => Sign::Nonnegative,
 
             // Exponential cone atoms
-            Expr::Exp(_) => Sign::Nonnegative, // exp(x) > 0 always
-            Expr::Log(_x) => {
+            ExprKind::Exp(_) => Sign::Nonnegative, // exp(x) > 0 always
+            ExprKind::Log(_x) => {
                 // log(x) can be positive or negative depending on whether x > 1 or x < 1
                 // Conservative: Unknown
                 // Could check if x is a constant > 1 or < 1
                 Sign::Unknown
             }
-            Expr::Entropy(_) => {
+            ExprKind::Entropy(_) => {
                 // -x*log(x) for x in [0,1] is nonneg, for x > 1 could be neg
                 // Conservative: Unknown
                 Sign::Unknown
             }
-            Expr::Power(x, p) => match PowerKind::classify(*p) {
+            ExprKind::Power(x, p) => match PowerKind::classify(*p) {
                 Some(PowerKind::Identity) => x.sign(),
                 Some(_) => Sign::Nonnegative,
                 None => Sign::Unknown,
             },
 
             // Additional affine atoms
-            Expr::Cumsum(x, _) => x.sign(), // Cumsum preserves sign
-            Expr::Diag(x) => x.sign(),      // Diag preserves sign
+            ExprKind::Cumsum(x, _) => x.sign(), // Cumsum preserves sign
+            ExprKind::Diag(x) => x.sign(),      // Diag preserves sign
         }
     }
 
@@ -212,7 +213,7 @@ fn array_sign(value: &crate::expr::Array) -> Sign {
 }
 
 /// Combine signs for stacking/concatenation.
-fn combine_signs(exprs: &[Arc<Expr>]) -> Sign {
+fn combine_signs(exprs: &[Expr]) -> Sign {
     if exprs.is_empty() {
         return Sign::Zero;
     }
@@ -249,7 +250,7 @@ fn combine_signs(exprs: &[Arc<Expr>]) -> Sign {
 mod tests {
     use super::*;
     use crate::atoms::matmul;
-    use crate::expr::{constant, constant_matrix, nonneg_variable, variable};
+    use crate::expr::{VariableBuilder, constant, variable};
 
     #[test]
     fn test_sign_basics() {
@@ -294,7 +295,7 @@ mod tests {
         let x = variable(5);
         assert_eq!(x.sign(), Sign::Unknown);
 
-        let y = nonneg_variable(5);
+        let y = VariableBuilder::new(5).nonneg().build();
         assert_eq!(y.sign(), Sign::Nonnegative);
     }
 
@@ -313,16 +314,20 @@ mod tests {
     #[test]
     fn test_norm_sign() {
         let x = variable(5);
-        let n = Expr::Norm2(Arc::new(x));
+        let n = Expr::new(ExprKind::Norm2(x));
         assert_eq!(n.sign(), Sign::Nonnegative);
     }
 
     #[test]
     fn test_matmul_sign() {
-        let positive = constant_matrix(vec![0.0, 1.0, 2.0, 3.0], 2, 2);
+        let positive = constant(nalgebra::DMatrix::from_vec(2, 2, vec![0.0, 1.0, 2.0, 3.0]));
         let negative = -positive.clone();
-        let zero = constant_matrix(vec![0.0; 4], 2, 2);
-        let unknown = constant_matrix(vec![-1.0, 2.0, 3.0, -4.0], 2, 2);
+        let zero = constant(nalgebra::DMatrix::from_vec(2, 2, vec![0.0; 4]));
+        let unknown = constant(nalgebra::DMatrix::from_vec(
+            2,
+            2,
+            vec![-1.0, 2.0, 3.0, -4.0],
+        ));
 
         for (a, b, expected) in [
             (&positive, &positive, Sign::Nonnegative),

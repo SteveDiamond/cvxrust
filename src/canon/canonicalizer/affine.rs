@@ -6,24 +6,26 @@ SPDX-License-Identifier: Apache-2.0
 //! Affine arithmetic, products, and reductions.
 
 use nalgebra::DMatrix;
-use nalgebra_sparse::CscMatrix;
 
 use super::{CanonContext, CanonExpr, ConeConstraint};
 use crate::atoms::broadcast::broadcast_exprs;
 use crate::canon::lin_expr::LinExpr;
-use crate::expr::{Array, Expr, Shape};
+use crate::expr::{Array, Expr, ExprKind, Shape};
 use crate::sparse::{csc_to_dense, dense_to_csc};
 
 impl CanonContext<'_> {
-    pub(super) fn canonicalize_constant(&self, arr: &Array) -> LinExpr {
-        match arr {
-            Array::Scalar(v) => LinExpr::scalar(*v),
-            Array::Dense(m) => LinExpr::constant(m.clone()),
-            Array::Sparse(s) => {
-                // Convert sparse to dense
-                LinExpr::constant(csc_to_dense(s))
-            }
-        }
+    pub(super) fn canonicalize_constant(&self, value: Array, shape: Shape) -> LinExpr {
+        let matrix = match value {
+            Array::Scalar(v) => DMatrix::from_element(1, 1, v),
+            Array::Dense(m) => m,
+            Array::Sparse(s) => csc_to_dense(&s),
+        };
+        // Array storage alone cannot distinguish a vector from a column matrix.
+        let mut lin = LinExpr::constant(
+            matrix.reshape_generic(nalgebra::Dyn(shape.rows()), nalgebra::Dyn(shape.cols())),
+        );
+        lin.shape = shape;
+        lin
     }
 
     pub(super) fn canonicalize_mul(
@@ -36,7 +38,7 @@ impl CanonContext<'_> {
             .shape()
             .broadcast(&b.shape())
             .unwrap_or_else(|| panic!("cannot broadcast shapes {} and {}", a.shape(), b.shape()));
-        // Direct Expr::Mul operands need the same broadcasting as operator-built ones.
+        // Direct ExprKind::Mul operands need the same broadcasting as operator-built ones.
         let (a, b) = broadcast_exprs(a.clone(), b.clone());
         let (a, b) = (&a, &b);
 
@@ -291,32 +293,11 @@ impl CanonContext<'_> {
     }
 
     pub(super) fn canonicalize_sum(&mut self, a: &Expr, axis: Option<usize>) -> CanonExpr {
-        let ca = self.canonicalize_expr(a, false).as_linear().clone();
-        if let Some(axis) = axis {
-            return self.canonicalize_sum_axis_lin(&ca, axis);
+        let ca = self.canonicalize_expr(a, false);
+        match axis {
+            Some(axis) => self.canonicalize_sum_axis_lin(ca.as_linear(), axis),
+            None => self.canonicalize_sum_lin(ca.as_linear()),
         }
-
-        // Sum all elements: multiply by ones vector
-        let size = ca.size();
-        let ones = DMatrix::from_element(1, size, 1.0);
-
-        let mut new_coeffs = std::collections::HashMap::new();
-        for (var_id, coeff) in &ca.coeffs {
-            let new_coeff = dense_sparse_matmul(&ones, coeff);
-            new_coeffs.insert(*var_id, new_coeff);
-        }
-
-        let flat_const = ca
-            .constant
-            .reshape_generic(nalgebra::Dyn(size), nalgebra::Dyn(1));
-        let result = &ones * &flat_const;
-        let new_const = DMatrix::from_element(1, 1, result[(0, 0)]);
-
-        CanonExpr::Linear(LinExpr {
-            coeffs: new_coeffs,
-            constant: new_const,
-            shape: Shape::scalar(),
-        })
     }
 
     fn canonicalize_sum_axis_lin(&mut self, x: &LinExpr, axis: usize) -> CanonExpr {
@@ -355,7 +336,7 @@ impl CanonContext<'_> {
             .constant
             .clone()
             .reshape_generic(nalgebra::Dyn(x.size()), nalgebra::Dyn(1));
-        let new_const = csc_to_dense(&selector) * flat_const;
+        let new_const = &selector * &flat_const;
 
         CanonExpr::Linear(LinExpr {
             coeffs: new_coeffs,
@@ -402,27 +383,15 @@ impl CanonContext<'_> {
     }
 
     pub(super) fn canonicalize_sum_lin(&mut self, x: &LinExpr) -> CanonExpr {
-        let size = x.size();
-        let ones = DMatrix::from_element(1, size, 1.0);
-
-        let mut new_coeffs = std::collections::HashMap::new();
-        for (var_id, coeff) in &x.coeffs {
-            let new_coeff = dense_sparse_matmul(&ones, coeff);
-            new_coeffs.insert(*var_id, new_coeff);
+        // Each column multiplies one variable entry. Sum its stored values
+        // directly so reducing a length-n variable never needs a dense n x n identity.
+        let mut result = LinExpr::scalar(x.constant.sum());
+        for (&var_id, coeff) in &x.coeffs {
+            let sums = coeff.col_iter().map(|col| col.values().iter().sum::<f64>());
+            let row = DMatrix::from_iterator(1, coeff.ncols(), sums);
+            result.coeffs.insert(var_id, dense_to_csc(&row));
         }
-
-        let flat_const = x
-            .constant
-            .clone()
-            .reshape_generic(nalgebra::Dyn(size), nalgebra::Dyn(1));
-        let result = &ones * &flat_const;
-        let new_const = DMatrix::from_element(1, 1, result[(0, 0)]);
-
-        CanonExpr::Linear(LinExpr {
-            coeffs: new_coeffs,
-            constant: new_const,
-            shape: Shape::scalar(),
-        })
+        CanonExpr::Linear(result)
     }
 
     pub(super) fn canonicalize_cumsum(&mut self, x: &Expr, axis: Option<usize>) -> CanonExpr {
@@ -430,11 +399,7 @@ impl CanonContext<'_> {
         assert!(axis <= 1, "cumsum axis must be 0 or 1");
 
         let mut cx = self.canonicalize_expr(x, false).as_linear().clone();
-        if cx
-            .coeffs
-            .values()
-            .all(|coefficient| coefficient.values().iter().all(|&value| value == 0.0))
-        {
+        if cx.is_constant() {
             if axis == 0 {
                 for j in 0..cx.constant.ncols() {
                     for i in 1..cx.constant.nrows() {
@@ -479,19 +444,113 @@ impl CanonContext<'_> {
     }
 }
 
-fn dense_sparse_matmul(dense: &DMatrix<f64>, sparse: &CscMatrix<f64>) -> CscMatrix<f64> {
-    // Multiply a dense matrix by a sparse matrix.
-    // nalgebra_sparse does not support this product directly.
-    // A more efficient implementation would iterate through sparse columns.
-    // For medium-scale problems (100-10k variables), this is acceptable.
-    let result = dense * csc_to_dense(sparse);
-    dense_to_csc(&result)
+fn scalar_constant_value(expr: &Expr) -> Option<f64> {
+    match expr.kind() {
+        ExprKind::Constant(c) => c.value.scalar_entry(),
+        ExprKind::Promote(a, _) => scalar_constant_value(a),
+        _ => None,
+    }
 }
 
-fn scalar_constant_value(expr: &Expr) -> Option<f64> {
-    match expr {
-        Expr::Constant(c) => c.value.scalar_entry(),
-        Expr::Promote(a, _) => scalar_constant_value(a),
-        _ => None,
+#[cfg(test)]
+mod tests {
+    use crate::canon::{VariableDomains, canonicalize};
+    use crate::prelude::*;
+    use crate::problem::tests::{assert_infeasible, solve};
+    use nalgebra::DMatrix;
+
+    #[test]
+    fn constant_products_preserve_shapes_and_domains() {
+        let x = variable(());
+        let nonnegative = x.with_variable_data(|v| v.nonneg = true);
+        for zero in [0.0 * &nonnegative, quad_form(&nonnegative, &constant(0.0))] {
+            for (left_shape, right_shape, expected) in [
+                (Shape::vector(2), Shape::matrix(2, 1), 5.0),
+                (Shape::matrix(2, 1), Shape::vector(2), 5.0),
+                (Shape::vector(2), Shape::vector(2), 5.0),
+                (Shape::matrix(2, 1), Shape::matrix(2, 1), 5.0),
+                (Shape::matrix(1, 2), Shape::matrix(1, 2), 5.0),
+                (Shape::scalar(), Shape::scalar(), 2.0),
+            ] {
+                let a = promote(&zero, left_shape) + constant(1.0);
+                let b = if right_shape.is_scalar() {
+                    &zero + constant(2.0)
+                } else {
+                    reshape(&constant(vec![2.0, 3.0]), right_shape)
+                };
+                for product in [&a * &b, &b * &a] {
+                    let objective = if product.shape().is_vector() {
+                        sum(&diag(&product))
+                    } else {
+                        sum(&product)
+                    };
+                    solve(
+                        &Problem::minimize(objective.clone()).subject_to([x.eq(1.0)]),
+                        expected,
+                    );
+                    let canonical = canonicalize(&product, false, &mut VariableDomains::default());
+                    assert_eq!(canonical.expr.as_linear().shape, product.shape());
+                    let infeasible = Problem::minimize(objective).subject_to([x.le(-1.0)]);
+                    assert_infeasible(infeasible);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn linear_products_preserve_vector_shape() {
+        let x = variable((2, 1));
+        let coefficients = reshape(&constant(vec![2.0, 3.0]), 2);
+        let scalar = promote(&constant(2.0), 2);
+        let column = constant(DMatrix::from_vec(2, 1, vec![2.0, 3.0]));
+        for (product, expected) in [
+            (&scalar * &column, 10.0),
+            (&column * &scalar, 10.0),
+            (&coefficients * &x, 5.0),
+            (&x * &coefficients, 5.0),
+        ] {
+            assert_eq!(product.shape(), Shape::vector(2));
+            solve(
+                &Problem::minimize(sum(&diag(&product))).subject_to([x.eq(1.0)]),
+                expected,
+            );
+            let canonical = canonicalize(&product, false, &mut VariableDomains::default());
+            assert_eq!(canonical.expr.as_linear().shape, product.shape());
+        }
+    }
+
+    #[test]
+    fn cumulative_constant_multipliers_preserve_values_and_domains() {
+        let x = variable(());
+        let zero = quad_form(&x.with_variable_data(|v| v.nonneg = true), &constant(0.0));
+        let y = variable(2);
+        let matrix = variable((2, 2));
+        let coefficients = cumsum(&(&zero + constant(vec![1.0, 2.0])));
+        let matrix_constant = &zero + constant(DMatrix::from_vec(2, 2, vec![1.0, 2.0, 3.0, 4.0]));
+        let row_sums = cumsum(&matrix_constant);
+        let column_sums = cumsum_axis(&matrix_constant, 1);
+        for (objective, expected) in [
+            (cumsum(&(&zero + constant(2.0))) * &x, 6.0),
+            (sum(&(&coefficients * &y)), 4.0),
+            (sum(&(&y * &coefficients)), 4.0),
+            (matmul(&transpose(&coefficients), &y), 4.0),
+            (matmul(&transpose(&y), &coefficients), 4.0),
+            (sum(&(cumsum(&coefficients) * &y)), 5.0),
+            (sum(&(&row_sums * &matrix)), 14.0),
+            (sum(&matmul(&row_sums, &y)), 14.0),
+            (sum(&(&column_sums * &matrix)), 13.0),
+        ] {
+            solve(
+                &Problem::minimize(objective.clone()).subject_to([
+                    x.eq(3.0),
+                    y.eq(1.0),
+                    matrix.eq(1.0),
+                ]),
+                expected,
+            );
+            let infeasible =
+                Problem::minimize(objective).subject_to([x.le(-1.0), y.eq(1.0), matrix.eq(1.0)]);
+            assert_infeasible(infeasible);
+        }
     }
 }

@@ -8,13 +8,57 @@ SPDX-License-Identifier: Apache-2.0
 use super::Array;
 use super::affine::arr_to_dense;
 use super::broadcast::broadcast_arrays;
-use crate::expr::Shape;
+use crate::expr::{InducedNorm, Shape};
+
+fn stored_values(a: &Array) -> &[f64] {
+    match a {
+        Array::Scalar(v) => std::slice::from_ref(v),
+        Array::Dense(m) => m.as_slice(),
+        Array::Sparse(m) => m.values(),
+    }
+}
 
 pub(super) fn eval_norm1(a: &Array) -> f64 {
-    match a {
-        Array::Scalar(v) => v.abs(),
-        Array::Dense(m) => m.iter().map(|x| x.abs()).sum(),
-        Array::Sparse(m) => m.values().iter().map(|x| x.abs()).sum(),
+    stored_values(a).iter().map(|x| x.abs()).sum()
+}
+
+pub(super) fn eval_norminf(a: &Array) -> f64 {
+    max_abs(stored_values(a).iter().copied())
+}
+
+fn max_abs(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut largest = 0.0_f64;
+    for value in values {
+        // f64::max would silently discard a NaN entry.
+        if value.is_nan() {
+            return f64::NAN;
+        }
+        largest = largest.max(value.abs());
+    }
+    largest
+}
+
+pub(super) fn eval_induced_norm(a: &Array, order: InducedNorm) -> f64 {
+    match (a, order) {
+        (Array::Scalar(v), _) => v.abs(),
+        (Array::Dense(m), InducedNorm::One) => {
+            max_abs(m.column_iter().map(|col| col.iter().map(|x| x.abs()).sum()))
+        }
+        (Array::Dense(m), InducedNorm::Infinity) => {
+            max_abs(m.row_iter().map(|row| row.iter().map(|x| x.abs()).sum()))
+        }
+        (Array::Sparse(m), InducedNorm::One) => max_abs(
+            m.col_iter()
+                .map(|col| col.values().iter().map(|x| x.abs()).sum()),
+        ),
+        (Array::Sparse(m), InducedNorm::Infinity) => {
+            // A CSC matrix may have many more rows than stored entries.
+            let mut rows = std::collections::HashMap::new();
+            for (row, _, value) in m.triplet_iter() {
+                *rows.entry(row).or_insert(0.0) += value.abs();
+            }
+            max_abs(rows.into_values())
+        }
     }
 }
 
@@ -38,20 +82,7 @@ fn add_with_error(a: f64, b: f64) -> (f64, f64) {
 }
 
 fn scaled_squares(a: &Array) -> ScaledSquares {
-    let values = match a {
-        Array::Scalar(v) => std::slice::from_ref(v),
-        Array::Dense(m) => m.as_slice(),
-        Array::Sparse(m) => m.values(),
-    };
-
-    let mut largest = 0.0_f64;
-    for &value in values {
-        if value.is_nan() {
-            largest = f64::NAN;
-            break;
-        }
-        largest = largest.max(value.abs());
-    }
+    let largest = eval_norminf(a);
     if largest == 0.0 || !largest.is_finite() {
         return ScaledSquares {
             sum: largest,
@@ -67,7 +98,7 @@ fn scaled_squares(a: &Array) -> ScaledSquares {
     // Keep product errors separate from the larger addition errors.
     let mut addition_error = 0.0;
     let mut product_error = 0.0;
-    for &value in values {
+    for &value in stored_values(a) {
         let x = value / scale;
         let square = x * x;
         let (next, error) = add_with_error(sum, square);
@@ -98,17 +129,6 @@ pub(super) fn eval_norm2(a: &Array) -> f64 {
 pub(super) fn eval_sum_squares(a: &Array) -> f64 {
     let squares = scaled_squares(a);
     squares.sum * squares.scale * squares.scale
-}
-
-pub(super) fn eval_norminf(a: &Array) -> f64 {
-    if let Some(value) = a.scalar_entry() {
-        return value.abs();
-    }
-    match a {
-        Array::Scalar(v) => v.abs(),
-        Array::Dense(m) => m.iter().map(|x| x.abs()).fold(0.0_f64, f64::max),
-        Array::Sparse(m) => m.values().iter().map(|x| x.abs()).fold(0.0_f64, f64::max),
-    }
 }
 
 pub(super) fn eval_elementwise(a: Array, f: impl Fn(f64) -> f64) -> Array {

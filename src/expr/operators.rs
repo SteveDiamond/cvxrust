@@ -6,17 +6,16 @@ SPDX-License-Identifier: Apache-2.0
 //! Elementwise arithmetic operators with broadcasting.
 
 use std::ops::{Add, Div, Mul, Neg, Sub};
-use std::sync::Arc;
 
 use crate::atoms::broadcast::broadcast_exprs;
 
-use super::{Array, Evaluable, Expr, ExprId, constant, constant_dmatrix};
+use super::{Array, Evaluable, Expr, ExprId, ExprKind, constant};
 
 impl Neg for Expr {
     type Output = Expr;
 
     fn neg(self) -> Expr {
-        Expr::Neg(Arc::new(self))
+        Expr::new(ExprKind::Neg(self))
     }
 }
 
@@ -24,7 +23,7 @@ impl Neg for &Expr {
     type Output = Expr;
 
     fn neg(self) -> Expr {
-        Expr::Neg(Arc::new(self.clone()))
+        Expr::new(ExprKind::Neg(self.clone()))
     }
 }
 
@@ -232,17 +231,17 @@ impl Div<&Expr> for f64 {
 
 fn add_exprs(lhs: Expr, rhs: Expr) -> Expr {
     let (lhs, rhs) = broadcast_exprs(lhs, rhs);
-    Expr::Add(Arc::new(lhs), Arc::new(rhs))
+    Expr::new(ExprKind::Add(lhs, rhs))
 }
 
 fn sub_exprs(lhs: Expr, rhs: Expr) -> Expr {
     let (lhs, rhs) = broadcast_exprs(lhs, rhs);
-    Expr::Add(Arc::new(lhs), Arc::new(Expr::Neg(Arc::new(rhs))))
+    Expr::new(ExprKind::Add(lhs, -rhs))
 }
 
 fn mul_exprs(lhs: Expr, rhs: Expr) -> Expr {
     let (lhs, rhs) = broadcast_exprs(lhs, rhs);
-    Expr::Mul(Arc::new(lhs), Arc::new(rhs))
+    Expr::new(ExprKind::Mul(lhs, rhs))
 }
 
 fn div_exprs(lhs: Expr, rhs: Expr) -> Expr {
@@ -256,10 +255,10 @@ fn div_exprs(lhs: Expr, rhs: Expr) -> Expr {
         .expect("constant divisor must evaluate successfully");
     let reciprocal = match value {
         Array::Scalar(value) => constant(checked_reciprocal(value)),
-        Array::Dense(values) => constant_dmatrix(values.map(checked_reciprocal)),
+        Array::Dense(values) => constant(values.map(checked_reciprocal)),
         Array::Sparse(values) => {
             // Implicit sparse zeros are also invalid divisors.
-            constant_dmatrix(crate::sparse::csc_to_dense(&values).map(checked_reciprocal))
+            constant(crate::sparse::csc_to_dense(&values).map(checked_reciprocal))
         }
     };
     let reciprocal = if reciprocal.shape() == shape {
@@ -284,21 +283,21 @@ fn checked_reciprocal(value: f64) -> f64 {
 
 fn is_constant_divisor(expr: &Expr) -> bool {
     // Nonlinear atoms can impose domains even when they contain no variables.
-    match expr {
-        Expr::Constant(_) => true,
-        Expr::Add(a, b) | Expr::Mul(a, b) | Expr::MatMul(a, b) => {
+    match expr.kind() {
+        ExprKind::Constant(_) => true,
+        ExprKind::Add(a, b) | ExprKind::Mul(a, b) | ExprKind::MatMul(a, b) => {
             is_constant_divisor(a) && is_constant_divisor(b)
         }
-        Expr::Neg(a)
-        | Expr::Promote(a, _)
-        | Expr::Sum(a, _)
-        | Expr::Reshape(a, _)
-        | Expr::Index(a, _)
-        | Expr::Transpose(a)
-        | Expr::Trace(a)
-        | Expr::Cumsum(a, _)
-        | Expr::Diag(a) => is_constant_divisor(a),
-        Expr::VStack(exprs) | Expr::HStack(exprs) => exprs.iter().all(|e| is_constant_divisor(e)),
+        ExprKind::Neg(a)
+        | ExprKind::Promote(a, _)
+        | ExprKind::Sum(a, _)
+        | ExprKind::Reshape(a, _)
+        | ExprKind::Index(a, _)
+        | ExprKind::Transpose(a)
+        | ExprKind::Trace(a)
+        | ExprKind::Cumsum(a, _)
+        | ExprKind::Diag(a) => is_constant_divisor(a),
+        ExprKind::VStack(exprs) | ExprKind::HStack(exprs) => exprs.iter().all(is_constant_divisor),
         _ => false,
     }
 }
@@ -306,7 +305,7 @@ fn is_constant_divisor(expr: &Expr) -> bool {
 struct ConstantContext;
 
 impl Evaluable for ConstantContext {
-    fn get_variable_value(&self, _id: ExprId) -> Option<&Array> {
+    fn primal(&self, _id: ExprId) -> Option<&Array> {
         None
     }
 }
@@ -315,7 +314,7 @@ impl Evaluable for ConstantContext {
 mod tests {
     use super::ConstantContext;
     use crate::atoms::{log, power, quad_over_lin, reshape};
-    use crate::expr::{Shape, constant, constant_matrix, constant_sparse, constant_vec, variable};
+    use crate::expr::{Shape, constant, variable};
 
     #[test]
     fn test_add() {
@@ -352,8 +351,8 @@ mod tests {
 
     #[test]
     fn test_division_owned_and_borrowed_operands() {
-        let numerator = constant_vec(vec![4.0, 8.0]);
-        let divisor = constant_vec(vec![2.0, 4.0]);
+        let numerator = constant(vec![4.0, 8.0]);
+        let divisor = constant(vec![2.0, 4.0]);
         for quotient in [
             &numerator / &divisor,
             numerator.clone() / &divisor,
@@ -379,7 +378,7 @@ mod tests {
 
     #[test]
     fn test_division_preserves_computed_divisor_shape() {
-        let divisor = reshape(&(constant_vec(vec![1.0, 3.0]) + constant(1.0)), 2);
+        let divisor = reshape(&(constant(vec![1.0, 3.0]) + constant(1.0)), 2);
         let quotient = constant(8.0) / divisor;
         assert_eq!(quotient.shape(), Shape::vector(2));
         let values = quotient.value(&ConstantContext).unwrap();
@@ -402,12 +401,16 @@ mod tests {
             assert!(std::panic::catch_unwind(|| &x / constant(value)).is_err());
             assert!(
                 std::panic::catch_unwind(|| {
-                    &x / constant_matrix(vec![1.0, 2.0, value, 4.0], 2, 2)
+                    &x / constant(nalgebra::DMatrix::from_vec(
+                        2,
+                        2,
+                        vec![1.0, 2.0, value, 4.0],
+                    ))
                 })
                 .is_err()
             );
         }
-        let sparse_with_implicit_zeros = constant_sparse(nalgebra_sparse::CscMatrix::identity(2));
+        let sparse_with_implicit_zeros = constant(nalgebra_sparse::CscMatrix::identity(2));
         assert!(std::panic::catch_unwind(|| &x / sparse_with_implicit_zeros).is_err());
     }
 
@@ -429,15 +432,15 @@ mod tests {
     #[test]
     #[should_panic]
     fn test_division_rejects_incompatible_shapes() {
-        let _ = variable(2) / constant_vec(vec![1.0, 2.0, 3.0]);
+        let _ = variable(2) / constant(vec![1.0, 2.0, 3.0]);
     }
 
     #[test]
     fn test_scalar_like_broadcast_shapes() {
         let x = variable((2, 2));
         let scalar = variable(());
-        let row_scalar = constant_vec(vec![1.0]);
-        let matrix_scalar = constant_matrix(vec![1.0], 1, 1);
+        let row_scalar = constant(vec![1.0]);
+        let matrix_scalar = constant(nalgebra::DMatrix::from_vec(1, 1, vec![1.0]));
 
         assert_eq!((&scalar + &x).shape(), Shape::matrix(2, 2));
         assert_eq!((&x - &row_scalar).shape(), Shape::matrix(2, 2));
@@ -468,7 +471,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "cannot broadcast shapes (2, 2) and (3, 3)")]
     fn test_incompatible_broadcast_panics_at_construction() {
-        let c = constant_matrix(vec![1.0, 2.0, 3.0, 4.0], 2, 2);
+        let c = constant(nalgebra::DMatrix::from_vec(2, 2, vec![1.0, 2.0, 3.0, 4.0]));
         let x = variable((3, 3));
 
         let _ = c * x;

@@ -7,8 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 
 use approx::assert_abs_diff_eq;
 use cvxrust::prelude::*;
+use nalgebra::DMatrix;
 
-use super::TOL;
+use super::{TOL, assert_infeasible};
 
 fn assert_optimal(problem: Problem, expected: f64) {
     assert!(problem.is_dcp());
@@ -17,7 +18,7 @@ fn assert_optimal(problem: Problem, expected: f64) {
     assert_abs_diff_eq!(solution.value.unwrap(), expected, epsilon = TOL);
     assert_abs_diff_eq!(
         problem
-            .objective
+            .objective()
             .expr()
             .value(&solution)
             .unwrap()
@@ -28,19 +29,12 @@ fn assert_optimal(problem: Problem, expected: f64) {
     );
 }
 
-fn assert_infeasible(problem: Problem) {
-    assert!(problem.is_dcp());
-    let solution = problem.solve().expect("infeasibility is a solver outcome");
-    assert_eq!(solution.status, SolveStatus::Infeasible);
-    assert!(solution.primal.is_none());
-}
-
 #[test]
 fn nonlinear_constant_matmul_preserves_signed_values() {
     for entries in [[0.0, 0.0], [-1.0, 2.0]] {
-        let values = abs(&constant_matrix(entries.to_vec(), 2, 1));
+        let values = abs(&constant(DMatrix::from_vec(2, 1, entries.to_vec())));
         for weights in [[-2.0, -3.0], [2.0, -3.0], [2.0, 3.0]] {
-            let row = constant_matrix(weights.to_vec(), 1, 2);
+            let row = constant(DMatrix::from_vec(1, 2, weights.to_vec()));
             let expected = weights[0] * entries[0].abs() + weights[1] * entries[1].abs();
             for expression in [
                 matmul(&row, &values),
@@ -49,13 +43,11 @@ fn nonlinear_constant_matmul_preserves_signed_values() {
                 let bound = sum(&expression);
                 let z = variable(());
                 assert_optimal(
-                    Problem::minimize(z.clone())
-                        .constraint(z.ge(bound.clone()))
-                        .build(),
+                    Problem::minimize(z.clone()).subject_to([z.ge(bound.clone())]),
                     expected,
                 );
                 assert_optimal(
-                    Problem::maximize(z.clone()).constraint(z.le(bound)).build(),
+                    Problem::maximize(z.clone()).subject_to([z.le(bound)]),
                     expected,
                 );
             }
@@ -67,7 +59,7 @@ fn nonlinear_constant_matmul_preserves_signed_values() {
 fn zeroth_power_of_nonlinear_constant_products() {
     let a = abs(&constant(2.0));
     let b = abs(&constant(3.0));
-    let vector = reshape(&constant_vec(vec![-2.0, 3.0]), 2);
+    let vector = reshape(&constant(vec![-2.0, 3.0]), 2);
     let products = [
         &a * &b,
         matmul(&promote(&a, (1, 1)), &promote(&b, (1, 1))),
@@ -82,25 +74,25 @@ fn zeroth_power_of_nonlinear_constant_products() {
         } else {
             sum(&expression)
         };
-        assert_optimal(Problem::minimize(objective.clone()).build(), expected);
-        assert_optimal(Problem::maximize(objective).build(), expected);
+        assert_optimal(Problem::minimize(objective.clone()), expected);
+        assert_optimal(Problem::maximize(objective), expected);
     }
 }
 
 #[test]
 fn zeroth_power_of_corrected_quadratic_products() {
-    let x = constant_vec(vec![1.0, 1.0]);
+    let x = constant(vec![1.0, 1.0]);
     for entries in [vec![1.0, 0.0, 0.0, -1e-16], vec![1.0, 0.0, 1e-12, 1.0]] {
-        let q = quad_form(&x, &constant_matrix(entries, 2, 2));
+        let q = quad_form(&x, &constant(DMatrix::from_vec(2, 2, entries)));
         let expression = power(&(&q * &q), 0.0);
-        assert_optimal(Problem::minimize(expression.clone()).build(), 1.0);
-        assert_optimal(Problem::maximize(expression).build(), 1.0);
+        assert_optimal(Problem::minimize(expression.clone()), 1.0);
+        assert_optimal(Problem::maximize(expression), 1.0);
     }
 }
 
 #[test]
 fn nonlinear_constant_matmul_preserves_vector_operands_and_results() {
-    let vector = abs(&reshape(&constant_vec(vec![-2.0, 3.0]), 2));
+    let vector = abs(&reshape(&constant(vec![-2.0, 3.0]), 2));
     let x = variable(2);
     let matrix = variable((2, 3));
     let shifted = &x + constant(1.0);
@@ -108,45 +100,45 @@ fn nonlinear_constant_matmul_preserves_vector_operands_and_results() {
         (
             matmul(&vector, &shifted),
             x.clone(),
-            constant_vec(vec![1.0, 4.0]),
+            constant(vec![1.0, 4.0]),
             vec![19.0],
         ),
         (
             matmul(&shifted, &vector),
             x.clone(),
-            constant_vec(vec![1.0, 4.0]),
+            constant(vec![1.0, 4.0]),
             vec![19.0],
         ),
         (
             matmul(&vector, &(&matrix + constant(1.0))),
             matrix,
-            constant_matrix(vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0], 2, 3),
+            constant(DMatrix::from_vec(2, 3, vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0])),
             vec![19.0, 24.0, 29.0],
         ),
         (
             matmul(
                 &shifted,
-                &abs(&constant_matrix(
-                    vec![-2.0, 3.0, -4.0, 5.0, -6.0, 7.0],
+                &abs(&constant(DMatrix::from_vec(
                     2,
                     3,
-                )),
+                    vec![-2.0, 3.0, -4.0, 5.0, -6.0, 7.0],
+                ))),
             ),
             x.clone(),
-            constant_vec(vec![1.0, 4.0]),
+            constant(vec![1.0, 4.0]),
             vec![19.0, 33.0, 47.0],
         ),
         (
             matmul(
-                &abs(&constant_matrix(
-                    vec![-2.0, 3.0, -4.0, 5.0, -6.0, 7.0],
+                &abs(&constant(DMatrix::from_vec(
                     3,
                     2,
-                )),
+                    vec![-2.0, 3.0, -4.0, 5.0, -6.0, 7.0],
+                ))),
                 &shifted,
             ),
             x,
-            constant_vec(vec![1.0, 4.0]),
+            constant(vec![1.0, 4.0]),
             vec![29.0, 36.0, 43.0],
         ),
     ] {
@@ -155,9 +147,7 @@ fn nonlinear_constant_matmul_preserves_vector_operands_and_results() {
         } else {
             expression.clone()
         };
-        let problem = Problem::minimize(objective)
-            .constraint(variable.eq(fixed))
-            .build();
+        let problem = Problem::minimize(objective).subject_to([variable.eq(fixed)]);
         assert!(problem.is_dcp());
         let solution = problem.solve().unwrap();
         assert_eq!(solution.status, SolveStatus::Optimal);
@@ -176,12 +166,12 @@ fn nonlinear_constant_matmul_preserves_vector_operands_and_results() {
 #[test]
 fn negative_matmul_weights_reverse_nonlinear_curvature() {
     let x = variable((2, 1));
-    let weights = constant_matrix(vec![-2.0, -3.0], 1, 2);
+    let weights = constant(DMatrix::from_vec(1, 2, vec![-2.0, -3.0]));
     for (operand, target, expected, maximize) in [
-        (abs(&x), constant_vec(vec![-1.0, 2.0]), -8.0, true),
+        (abs(&x), constant(vec![-1.0, 2.0]), -8.0, true),
         (
             log(&x),
-            constant_vec(vec![1.0, std::f64::consts::E]),
+            constant(vec![1.0, std::f64::consts::E]),
             -3.0,
             false,
         ),
@@ -192,19 +182,18 @@ fn negative_matmul_weights_reverse_nonlinear_curvature() {
         ] {
             let bound = sum(&expression);
             let z = variable(());
-            let builder = if maximize {
-                Problem::maximize(z.clone()).constraint(z.le(bound.clone()))
+            let problem = if maximize {
+                Problem::maximize(z.clone()).subject_to([z.le(bound.clone())])
             } else {
-                Problem::minimize(z.clone()).constraint(z.ge(bound.clone()))
+                Problem::minimize(z.clone()).subject_to([z.ge(bound.clone())])
             };
-            assert_optimal(builder.constraint(x.eq(target.clone())).build(), expected);
+            assert_optimal(problem.subject_to([x.eq(target.clone())]), expected);
 
             let invalid = if maximize {
                 Problem::minimize(bound)
             } else {
                 Problem::maximize(bound)
-            }
-            .build();
+            };
             assert!(!invalid.is_dcp());
             assert!(matches!(invalid.solve(), Err(CvxError::NotDcp(_))));
         }
@@ -214,17 +203,16 @@ fn negative_matmul_weights_reverse_nonlinear_curvature() {
 #[test]
 fn mixed_sign_matmul_weights_require_affine_operands() {
     let x = variable((2, 1));
-    let weights = constant_matrix(vec![2.0, -3.0], 1, 2);
+    let weights = constant(DMatrix::from_vec(1, 2, vec![2.0, -3.0]));
     for operand in [abs(&x), log(&x)] {
         for expression in [
             matmul(&weights, &operand),
             matmul(&transpose(&operand), &transpose(&weights)),
         ] {
-            for builder in [
+            for problem in [
                 Problem::minimize(sum(&expression)),
                 Problem::maximize(sum(&expression)),
             ] {
-                let problem = builder.build();
                 assert!(!problem.is_dcp());
                 assert!(matches!(problem.solve(), Err(CvxError::NotDcp(_))));
             }
@@ -234,16 +222,11 @@ fn mixed_sign_matmul_weights_require_affine_operands() {
         matmul(&weights, &x),
         matmul(&transpose(&x), &transpose(&weights)),
     ] {
-        for builder in [
+        for problem in [
             Problem::minimize(sum(&expression)),
             Problem::maximize(sum(&expression)),
         ] {
-            assert_optimal(
-                builder
-                    .constraint(x.eq(constant_vec(vec![-1.0, 2.0])))
-                    .build(),
-                -8.0,
-            );
+            assert_optimal(problem.subject_to([x.eq(constant(vec![-1.0, 2.0]))]), -8.0);
         }
     }
 }
@@ -268,42 +251,18 @@ fn constant_products_retain_hidden_nonlinear_domains() {
             power(&product, 0.0),
             power(&matrix_product, 0.0),
         ] {
-            assert_infeasible(Problem::minimize(sum(&expression)).build());
+            assert_infeasible(Problem::minimize(sum(&expression)));
         }
     }
 }
 
 #[test]
-fn constant_products_retain_signed_variable_dependencies() {
-    let x = variable(());
-    let zero = 0.0 * x.clone().nonneg();
-    let nonlinear_constant = abs(&constant(2.0));
-    let product = &zero * &nonlinear_constant;
-    let matrix_product = matmul(
-        &promote(&zero, (1, 1)),
-        &promote(&nonlinear_constant, (1, 1)),
-    );
-    for expression in [
-        product.clone(),
-        matrix_product.clone(),
-        power(&product, 0.0),
-        power(&matrix_product, 0.0),
-    ] {
-        assert_infeasible(
-            Problem::minimize(sum(&expression))
-                .constraint(x.eq(-1.0))
-                .build(),
-        );
-    }
-}
-
-#[test]
 fn invalid_constants_with_signed_variables_remain_infeasible() {
-    let x = variable(()).nonneg();
+    let x = VariableBuilder::new(()).nonneg().build();
     let invalid = log(&constant(-1.0));
     for expression in [&invalid + &x, &x + &invalid] {
         for hidden in [power(&expression, 0.0), 0.0 * &expression] {
-            assert_infeasible(Problem::minimize(hidden).constraint(x.eq(1.0)).build());
+            assert_infeasible(Problem::minimize(hidden).subject_to([x.eq(1.0)]));
         }
     }
 }

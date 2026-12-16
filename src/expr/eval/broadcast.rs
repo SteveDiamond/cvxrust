@@ -17,6 +17,7 @@ pub(super) fn broadcast_array(
     target: &Shape,
 ) -> crate::Result<Array> {
     super::check_shape(&array, source)?;
+    target.validate_storage()?;
     if source.rows() == target.rows() && source.cols() == target.cols() {
         return Ok(array);
     }

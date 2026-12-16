@@ -3,23 +3,19 @@ Copyright 2026 CVXRust Authors
 SPDX-License-Identifier: Apache-2.0
 */
 
-use std::sync::Arc;
-
 use approx::assert_abs_diff_eq;
 
 use super::*;
 use crate::atoms::{
-    matmul, power, promote, quad_form, reshape, select, slice, slicec, sum, sum_axis, sum_squares,
+    matmul, power, promote, quad_form, reshape, select, slice, slice_cols, sum, sum_axis,
+    sum_squares,
 };
-use crate::expr::{
-    AxisIndex, VariableExt, constant, constant_dmatrix, constant_matrix, constant_sparse,
-    constant_vec, variable,
-};
+use crate::expr::{AxisIndex, VariableBuilder, constant, variable};
 use crate::solver::stuff_problem;
 
 fn sign_attribute_domain_contains(result: &CanonResult, id: ExprId, value: f64) -> bool {
     result.constraints.iter().all(|constraint| {
-        let ConeConstraint::NonNeg { a } = constraint else {
+        let ConeConstraint::Nonnegative { a } = constraint else {
             panic!("expected a variable bound");
         };
         let coeff = &a.coeffs[&id];
@@ -38,9 +34,9 @@ fn sign_attribute_domain_contains(result: &CanonResult, id: ExprId, value: f64) 
 fn test_sign_attribute_fresh_domains() {
     for shape in [Shape::scalar(), Shape::vector(3), Shape::matrix(2, 3)] {
         let raw = variable(shape);
-        let id = raw.variable_id().unwrap();
-        let positive = raw.clone().nonneg();
-        let negative = raw.clone().nonpos();
+        let id = raw.id();
+        let positive = raw.with_variable_data(|v| v.nonneg = true);
+        let negative = raw.with_variable_data(|v| v.nonpos = true);
         for (expr, accepts_negative, accepts_positive, bounds) in [
             (raw, true, true, 0),
             (positive.clone(), false, true, 1),
@@ -71,8 +67,8 @@ fn test_sign_attribute_fresh_domains() {
 #[test]
 fn test_sign_attribute_shared_domains_preserve_later_bounds() {
     let raw = variable(());
-    let positive = raw.clone().nonneg();
-    let negative = raw.nonpos();
+    let positive = raw.with_variable_data(|v| v.nonneg = true);
+    let negative = raw.with_variable_data(|v| v.nonpos = true);
     let mut domains = VariableDomains::default();
 
     let first = canonicalize(&positive, false, &mut domains);
@@ -84,7 +80,7 @@ fn test_sign_attribute_shared_domains_preserve_later_bounds() {
     assert_eq!(opposite.constraints.len(), 1);
     assert!(!sign_attribute_domain_contains(
         &opposite,
-        negative.variable_id().unwrap(),
+        negative.id(),
         1.0
     ));
 }
@@ -101,8 +97,8 @@ fn test_canonicalize_variable() {
 fn test_canonicalize_cumsum_raw_axis_one_scalar_and_vector() {
     for shape in [Shape::scalar(), Shape::vector(3)] {
         let x = variable(shape.clone());
-        let x_id = x.variable_id().unwrap();
-        let expr = Expr::Cumsum(Arc::new(x), Some(1));
+        let x_id = x.id();
+        let expr = Expr::new(ExprKind::Cumsum(x, Some(1)));
         let result = canonicalize(&expr, false, &mut VariableDomains::default());
         assert_eq!(result.expr.as_linear().shape, shape);
         assert_eq!(result.aux_vars.len(), 1);
@@ -126,23 +122,23 @@ fn test_canonicalize_cumsum_raw_axis_one_scalar_and_vector() {
 #[test]
 #[should_panic]
 fn test_canonicalize_cumsum_invalid_axis_constant() {
-    let expr = Expr::Cumsum(Arc::new(constant(1.0)), Some(2));
+    let expr = Expr::new(ExprKind::Cumsum(constant(1.0), Some(2)));
     let _ = canonicalize(&expr, false, &mut VariableDomains::default());
 }
 
 #[test]
 #[should_panic]
 fn test_canonicalize_cumsum_invalid_axis_variable() {
-    let expr = Expr::Cumsum(Arc::new(variable((2, 3))), Some(2));
+    let expr = Expr::new(ExprKind::Cumsum(variable((2, 3)), Some(2)));
     let _ = canonicalize(&expr, false, &mut VariableDomains::default());
 }
 
 #[test]
 fn test_canonicalize_norm2() {
     let x = variable(5);
-    let n = Expr::Norm2(Arc::new(x));
+    let n = Expr::new(ExprKind::Norm2(x));
     let result = canonicalize(&n, false, &mut VariableDomains::default());
-    // Should have 1 SOC constraint + 1 NonNeg (t >= 0), and 1 aux variable
+    // The auxiliary variable t satisfies t >= 0 and ||x||_2 <= t.
     assert_eq!(result.constraints.len(), 2);
     assert_eq!(result.aux_vars.len(), 1);
 }
@@ -150,7 +146,7 @@ fn test_canonicalize_norm2() {
 #[test]
 fn test_canonicalize_sum_squares_objective() {
     let x = variable(5);
-    let s = Expr::SumSquares(Arc::new(x));
+    let s = Expr::new(ExprKind::SumSquares(x));
     let result = canonicalize(&s, true, &mut VariableDomains::default());
     assert!(matches!(result.expr, CanonExpr::Quadratic(_)));
     assert!(result.constraints.is_empty());
@@ -161,12 +157,12 @@ fn test_canonicalize_sum_squares_objective() {
 fn test_canonicalize_quad_form_affine_variable_blocks_and_stuffing() {
     let u = variable(2);
     let v = variable(());
-    let u_id = u.variable_id().unwrap();
-    let v_id = v.variable_id().unwrap();
-    let a = constant_matrix(vec![2.0, 1.0, 1.0, 3.0], 2, 2);
-    let b = constant_matrix(vec![-1.0, 2.0], 2, 1);
-    let offset = constant_vec(vec![1.0, -2.0]);
-    let p = constant_matrix(vec![2.0, 1.0, 1.0, 2.0], 2, 2);
+    let u_id = u.id();
+    let v_id = v.id();
+    let a = constant(nalgebra::DMatrix::from_vec(2, 2, vec![2.0, 1.0, 1.0, 3.0]));
+    let b = constant(nalgebra::DMatrix::from_vec(2, 1, vec![-1.0, 2.0]));
+    let offset = constant(vec![1.0, -2.0]);
+    let p = constant(nalgebra::DMatrix::from_vec(2, 2, vec![2.0, 1.0, 1.0, 2.0]));
     let x = matmul(&a, &u) + matmul(&b, &v) + offset;
 
     let result = canonicalize(&quad_form(&x, &p), true, &mut VariableDomains::default());
@@ -238,17 +234,17 @@ fn test_canonicalize_quad_form_affine_variable_blocks_and_stuffing() {
 #[test]
 fn test_canonicalize_quad_form_rectangular_map_with_and_without_offset() {
     let x = variable(3);
-    let id = x.variable_id().unwrap();
-    let a = constant_matrix(vec![1.0, 0.0, 2.0, -1.0, 0.0, 3.0], 2, 3);
-    let p = constant_matrix(vec![2.0, 1.0, 1.0, 2.0], 2, 2);
+    let id = x.id();
+    let a = constant(nalgebra::DMatrix::from_vec(
+        2,
+        3,
+        vec![1.0, 0.0, 2.0, -1.0, 0.0, 3.0],
+    ));
+    let p = constant(nalgebra::DMatrix::from_vec(2, 2, vec![2.0, 1.0, 1.0, 2.0]));
     let mapped = matmul(&a, &x);
     for (argument, expected_linear, expected_constant) in [
         (mapped.clone(), [0.0, 0.0, 0.0], 0.0),
-        (
-            mapped + constant_vec(vec![1.0, -2.0]),
-            [0.0, 6.0, -18.0],
-            6.0,
-        ),
+        (mapped + constant(vec![1.0, -2.0]), [0.0, 6.0, -18.0], 6.0),
     ] {
         let result = canonicalize(
             &quad_form(&argument, &p),
@@ -274,7 +270,7 @@ fn test_canonicalize_quad_form_rectangular_map_with_and_without_offset() {
 #[test]
 fn test_canonicalize_quad_form_objective_composition_stays_native() {
     let x = variable(());
-    let id = x.variable_id().unwrap();
+    let id = x.id();
     let convex = quad_form(&x, &constant(3.0));
     let concave = quad_form(&x, &constant(-2.0));
 
@@ -304,14 +300,22 @@ fn test_canonicalize_quad_form_objective_composition_stays_native() {
 
 #[test]
 fn test_canonicalize_quad_form_constant_objective() {
-    let x = constant_vec(vec![1.0, -2.0]);
+    let x = constant(vec![1.0, -2.0]);
     for (argument, p, expected) in [
         (
             x.clone(),
-            constant_matrix(vec![2.0, 1.0, 1.0, 2.0], 2, 2),
+            constant(nalgebra::DMatrix::from_vec(2, 2, vec![2.0, 1.0, 1.0, 2.0])),
             6.0,
         ),
-        (x, constant_matrix(vec![-2.0, -1.0, -1.0, -2.0], 2, 2), -6.0),
+        (
+            x,
+            constant(nalgebra::DMatrix::from_vec(
+                2,
+                2,
+                vec![-2.0, -1.0, -1.0, -2.0],
+            )),
+            -6.0,
+        ),
         (constant(2.0), constant(3.0), 12.0),
     ] {
         let result = canonicalize(
@@ -331,13 +335,10 @@ fn test_canonicalize_quad_form_constant_objective() {
 #[test]
 fn test_canonicalize_quad_form_zero_preserves_variable_domains() {
     for n in [1, 2] {
-        let x = variable(n).nonneg();
-        let id = x.variable_id().unwrap();
+        let x = VariableBuilder::new(n).nonneg().build();
+        let id = x.id();
         let zero = DMatrix::zeros(n, n);
-        let mut matrices = vec![
-            constant_dmatrix(zero.clone()),
-            constant_sparse(dense_to_csc(&zero)),
-        ];
+        let mut matrices = vec![constant(zero.clone()), constant(dense_to_csc(&zero))];
         if n == 1 {
             matrices.push(constant(0.0));
         }
@@ -369,12 +370,9 @@ fn test_canonicalize_semidefinite_native_and_cone_agree() {
     ] {
         for sign in [1.0, -1.0] {
             let matrix = &matrix * sign;
-            for p in [
-                constant_dmatrix(matrix.clone()),
-                constant_sparse(dense_to_csc(&matrix)),
-            ] {
+            for p in [constant(matrix.clone()), constant(dense_to_csc(&matrix))] {
                 let x = variable(2);
-                let id = x.variable_id().unwrap();
+                let id = x.id();
                 let expression = quad_form(&x, &p);
                 let native = canonicalize(&expression, true, &mut VariableDomains::default());
                 assert!(native.aux_vars.is_empty());
@@ -387,7 +385,7 @@ fn test_canonicalize_semidefinite_native_and_cone_agree() {
                     .constraints
                     .iter()
                     .find_map(|constraint| match constraint {
-                        ConeConstraint::SOC { x, .. } => Some(x),
+                        ConeConstraint::SecondOrder { x, .. } => Some(x),
                         _ => None,
                     })
                     .unwrap();
@@ -413,8 +411,8 @@ fn test_canonicalize_semidefinite_native_and_cone_agree() {
 #[test]
 fn test_canonicalize_sum_squares_composed_objectives_stay_native() {
     let x = variable(2);
-    let id = x.variable_id().unwrap();
-    let residual = &x - constant_vec(vec![1.0, -2.0]);
+    let id = x.id();
+    let residual = &x - constant(vec![1.0, -2.0]);
     for (objective, quadratic, linear, offset) in [
         (
             2.0 * sum_squares(&residual) + sum_squares(&x) - sum(&x) + constant(4.0),
@@ -444,8 +442,8 @@ fn test_canonicalize_sum_squares_composed_objectives_stay_native() {
 #[test]
 fn test_canonicalize_power_identity_preserves_native_quadratic_objective() {
     let x = variable(2);
-    let id = x.variable_id().unwrap();
-    let objective = power(&sum_squares(&(&x - constant_vec(vec![1.0, -2.0]))), 1.0);
+    let id = x.id();
+    let objective = power(&sum_squares(&(&x - constant(vec![1.0, -2.0]))), 1.0);
     let result = canonicalize(&objective, true, &mut VariableDomains::default());
 
     assert!(result.constraints.is_empty());
@@ -463,7 +461,7 @@ fn test_canonicalize_power_identity_preserves_native_quadratic_objective() {
 fn test_canonicalize_power_input_domains_preserve_shape_and_offsets() {
     for shape in [Shape::scalar(), Shape::vector(3), Shape::matrix(2, 3)] {
         let x = variable(shape.clone());
-        let id = x.variable_id().unwrap();
+        let id = x.id();
         let input = &x - constant(2.0);
         for (p, needs_bound) in [
             (0.0, false),
@@ -480,7 +478,7 @@ fn test_canonicalize_power_input_domains_preserve_shape_and_offsets() {
                 .constraints
                 .iter()
                 .filter_map(|constraint| match constraint {
-                    ConeConstraint::NonNeg { a } if a.coeffs.contains_key(&id) => Some(a),
+                    ConeConstraint::Nonnegative { a } if a.coeffs.contains_key(&id) => Some(a),
                     _ => None,
                 })
                 .collect();
@@ -511,7 +509,7 @@ fn test_canonicalize_power_input_domains_preserve_shape_and_offsets() {
 #[test]
 fn test_canonicalize_power_zero_preserves_operand_domains() {
     let x = variable(3);
-    let id = x.variable_id().unwrap();
+    let id = x.id();
     let expression = power(&power(&x, 3.0), 0.0);
     let result = canonicalize(&expression, false, &mut VariableDomains::default());
 
@@ -520,7 +518,7 @@ fn test_canonicalize_power_zero_preserves_operand_domains() {
     assert!(linear.coeffs.is_empty());
     assert_abs_diff_eq!(linear.constant, DMatrix::from_element(3, 1, 1.0));
     assert!(result.constraints.iter().any(|constraint| {
-        matches!(constraint, ConeConstraint::NonNeg { a } if a.coeffs.contains_key(&id))
+        matches!(constraint, ConeConstraint::Nonnegative { a } if a.coeffs.contains_key(&id))
     }));
 }
 
@@ -548,7 +546,7 @@ fn test_canonicalize_power_cone_parameters_remain_strictly_inside_unit_interval(
             .constraints
             .iter()
             .filter_map(|constraint| match constraint {
-                ConeConstraint::PowerCone { alpha, .. } => Some(*alpha),
+                ConeConstraint::Power { alpha, .. } => Some(*alpha),
                 _ => None,
             })
             .collect();
@@ -561,12 +559,12 @@ fn test_canonicalize_power_cone_parameters_remain_strictly_inside_unit_interval(
 #[test]
 fn test_canonicalize_empty_slices_and_sums() {
     for x in [variable(3), variable((3, 2))] {
-        let id = x.variable_id().unwrap();
+        let id = x.id();
         let input = &x + constant(2.0);
         let mut slices = vec![slice(&input, 1, 1), slice(&input, 3, 3)];
         if x.shape().is_matrix() {
             slices.extend([
-                slicec(&input, 2, 2),
+                slice_cols(&input, 2, 2),
                 select(&input, AxisIndex::Slice(1, 1), AxisIndex::Slice(2, 2)),
             ]);
         }
@@ -599,16 +597,16 @@ fn test_canonicalize_direct_add_preserves_empty_broadcast_axes() {
         (Shape::matrix(0, 1), Shape::matrix(0, 2)),
         (Shape::matrix(1, 0), Shape::matrix(2, 0)),
     ] {
-        let x = Arc::new(variable(source_shape));
-        let id = x.variable_id().unwrap();
-        let empty = Arc::new(constant_matrix(
-            Vec::new(),
+        let x = variable(source_shape);
+        let id = x.id();
+        let empty = constant(nalgebra::DMatrix::from_vec(
             target_shape.rows(),
             target_shape.cols(),
+            Vec::new(),
         ));
         for expression in [
-            Expr::Add(x.clone(), empty.clone()),
-            Expr::Add(empty.clone(), x.clone()),
+            Expr::new(ExprKind::Add(x.clone(), empty.clone())),
+            Expr::new(ExprKind::Add(empty.clone(), x.clone())),
         ] {
             let reductions = [
                 (expression.clone(), target_shape.clone()),
@@ -641,7 +639,7 @@ fn test_canonicalize_sum_axis_vector_returns_scalar() {
 fn test_canonicalize_sum_axis_invalid_direct_expr_panics() {
     let x = variable((2, 3));
     let _ = canonicalize(
-        &Expr::Sum(Arc::new(x), Some(2)),
+        &Expr::new(ExprKind::Sum(x, Some(2))),
         false,
         &mut VariableDomains::default(),
     );
@@ -651,7 +649,7 @@ fn test_canonicalize_sum_axis_invalid_direct_expr_panics() {
 #[should_panic(expected = "cannot reshape size 3 into shape (2, 2)")]
 fn test_canonicalize_reshape_size_mismatch_direct_expr_panics() {
     let x = variable(3);
-    let expr = Expr::Reshape(Arc::new(x), Shape::matrix(2, 2));
+    let expr = Expr::new(ExprKind::Reshape(x, Shape::matrix(2, 2)));
     let _ = canonicalize(&expr, false, &mut VariableDomains::default());
 }
 
@@ -660,7 +658,7 @@ fn test_canonicalize_reshape_size_mismatch_direct_expr_panics() {
 fn test_canonicalize_vstack_mismatched_columns_direct_expr_panics() {
     let x = variable((2, 3));
     let y = variable((3, 2));
-    let expr = Expr::VStack(vec![Arc::new(x), Arc::new(y)]);
+    let expr = Expr::new(ExprKind::VStack(vec![x, y]));
     let _ = canonicalize(&expr, false, &mut VariableDomains::default());
 }
 
@@ -669,7 +667,7 @@ fn test_canonicalize_vstack_mismatched_columns_direct_expr_panics() {
 fn test_canonicalize_hstack_mismatched_rows_direct_expr_panics() {
     let x = variable((2, 3));
     let y = variable((3, 3));
-    let expr = Expr::HStack(vec![Arc::new(x), Arc::new(y)]);
+    let expr = Expr::new(ExprKind::HStack(vec![x, y]));
     let _ = canonicalize(&expr, false, &mut VariableDomains::default());
 }
 
@@ -677,7 +675,7 @@ fn test_canonicalize_hstack_mismatched_rows_direct_expr_panics() {
 #[should_panic(expected = "maximum requires at least one expression")]
 fn test_canonicalize_maximum_empty_direct_expr_panics() {
     let _ = canonicalize(
-        &Expr::Maximum(Vec::new()),
+        &Expr::new(ExprKind::Maximum(Vec::new())),
         false,
         &mut VariableDomains::default(),
     );
@@ -687,7 +685,7 @@ fn test_canonicalize_maximum_empty_direct_expr_panics() {
 fn test_canonicalize_maximum_direct_expr_broadcasts_scalar_to_vector() {
     let x = variable(3);
     let y = variable(());
-    let expr = Expr::Maximum(vec![Arc::new(x), Arc::new(y)]);
+    let expr = Expr::new(ExprKind::Maximum(vec![x, y]));
     let result = canonicalize(&expr, false, &mut VariableDomains::default());
 
     assert_eq!(result.expr.as_linear().shape, Shape::vector(3));
@@ -698,7 +696,7 @@ fn test_canonicalize_maximum_direct_expr_broadcasts_scalar_to_vector() {
 fn test_canonicalize_maximum_direct_expr_incompatible_shapes_panics() {
     let x = variable(2);
     let y = variable(3);
-    let expr = Expr::Maximum(vec![Arc::new(x), Arc::new(y)]);
+    let expr = Expr::new(ExprKind::Maximum(vec![x, y]));
     let _ = canonicalize(&expr, false, &mut VariableDomains::default());
 }
 
@@ -706,7 +704,7 @@ fn test_canonicalize_maximum_direct_expr_incompatible_shapes_panics() {
 #[should_panic(expected = "minimum requires at least one expression")]
 fn test_canonicalize_minimum_empty_direct_expr_panics() {
     let _ = canonicalize(
-        &Expr::Minimum(Vec::new()),
+        &Expr::new(ExprKind::Minimum(Vec::new())),
         false,
         &mut VariableDomains::default(),
     );
@@ -716,7 +714,7 @@ fn test_canonicalize_minimum_empty_direct_expr_panics() {
 fn test_canonicalize_minimum_direct_expr_broadcasts_scalar_to_vector() {
     let x = variable(3);
     let y = variable(());
-    let expr = Expr::Minimum(vec![Arc::new(x), Arc::new(y)]);
+    let expr = Expr::new(ExprKind::Minimum(vec![x, y]));
     let result = canonicalize(&expr, false, &mut VariableDomains::default());
 
     assert_eq!(result.expr.as_linear().shape, Shape::vector(3));
@@ -727,13 +725,17 @@ fn test_canonicalize_minimum_direct_expr_broadcasts_scalar_to_vector() {
 fn test_canonicalize_minimum_direct_expr_incompatible_shapes_panics() {
     let x = variable(2);
     let y = variable(3);
-    let expr = Expr::Minimum(vec![Arc::new(x), Arc::new(y)]);
+    let expr = Expr::new(ExprKind::Minimum(vec![x, y]));
     let _ = canonicalize(&expr, false, &mut VariableDomains::default());
 }
 
 #[test]
 fn test_canonicalize_matmul_preserves_vector_result_shape() {
-    let a = constant_matrix(vec![1.0, 3.0, 5.0, 2.0, 4.0, 6.0], 2, 3);
+    let a = constant(nalgebra::DMatrix::from_vec(
+        2,
+        3,
+        vec![1.0, 3.0, 5.0, 2.0, 4.0, 6.0],
+    ));
     let x = variable(3);
     let result = canonicalize(&matmul(&a, &x), false, &mut VariableDomains::default());
 
@@ -742,7 +744,11 @@ fn test_canonicalize_matmul_preserves_vector_result_shape() {
 
 #[test]
 fn test_canonicalize_matmul_preserves_column_matrix_result_shape() {
-    let a = constant_matrix(vec![1.0, 3.0, 5.0, 2.0, 4.0, 6.0], 2, 3);
+    let a = constant(nalgebra::DMatrix::from_vec(
+        2,
+        3,
+        vec![1.0, 3.0, 5.0, 2.0, 4.0, 6.0],
+    ));
     let x = variable((3, 1));
     let result = canonicalize(&matmul(&a, &x), false, &mut VariableDomains::default());
 
@@ -751,29 +757,45 @@ fn test_canonicalize_matmul_preserves_column_matrix_result_shape() {
 
 #[test]
 fn test_canonicalize_constant_matmul_preserves_shapes_and_values() {
-    let vector = reshape(&constant_vec(vec![1.0, 2.0]), 2);
+    let vector = reshape(&constant(vec![1.0, 2.0]), 2);
     for (a, b, shape, values) in [
         (
             vector.clone(),
-            reshape(&constant_vec(vec![3.0, 4.0]), 2),
+            reshape(&constant(vec![3.0, 4.0]), 2),
             Shape::scalar(),
             vec![11.0],
         ),
         (
             vector,
-            constant_matrix(vec![3.0, 4.0, 5.0, 6.0, 7.0, 8.0], 2, 3),
+            constant(nalgebra::DMatrix::from_vec(
+                2,
+                3,
+                vec![3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            )),
             Shape::vector(3),
             vec![11.0, 17.0, 23.0],
         ),
         (
-            constant_matrix(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 3, 2),
-            reshape(&constant_vec(vec![3.0, 4.0]), 2),
+            constant(nalgebra::DMatrix::from_vec(
+                3,
+                2,
+                vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            )),
+            reshape(&constant(vec![3.0, 4.0]), 2),
             Shape::vector(3),
             vec![19.0, 26.0, 33.0],
         ),
         (
-            constant_matrix(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3),
-            constant_matrix(vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0], 3, 2),
+            constant(nalgebra::DMatrix::from_vec(
+                2,
+                3,
+                vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            )),
+            constant(nalgebra::DMatrix::from_vec(
+                3,
+                2,
+                vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0],
+            )),
             Shape::matrix(2, 2),
             vec![76.0, 100.0, 103.0, 136.0],
         ),
@@ -797,7 +819,7 @@ fn test_canonicalize_constant_matmul_preserves_shapes_and_values() {
 #[test]
 fn test_canonicalize_mul_sees_promoted_scalar_constant_privately() {
     let x = variable((2, 2));
-    let x_id = x.variable_id().unwrap();
+    let x_id = x.id();
     let promoted = promote(&constant(3.0), (2, 2));
     assert!(promoted.constant_value().is_none());
 
@@ -813,27 +835,27 @@ fn test_canonicalize_mul_sees_promoted_scalar_constant_privately() {
 #[test]
 fn test_canonicalize_mul_scalar_coefficients_preserve_native_quadratic() {
     let x = variable(2);
-    let id = x.variable_id().unwrap();
+    let id = x.id();
     let quadratic = sum_squares(&x);
     for coefficient in [
         constant(3.0),
-        constant_vec(vec![3.0]),
-        constant_matrix(vec![3.0], 1, 1),
-        constant_sparse(crate::sparse::dense_to_csc(&DMatrix::from_element(
+        constant(vec![3.0]),
+        constant(nalgebra::DMatrix::from_vec(1, 1, vec![3.0])),
+        constant(crate::sparse::dense_to_csc(&DMatrix::from_element(
             1, 1, 3.0,
         ))),
         promote(&constant(3.0), 1),
         constant(1.0) + constant(2.0),
         matmul(
-            &reshape(&constant_vec(vec![1.0, 1.0]), 2),
-            &reshape(&constant_vec(vec![1.0, 2.0]), 2),
+            &reshape(&constant(vec![1.0, 1.0]), 2),
+            &reshape(&constant(vec![1.0, 2.0]), 2),
         ),
     ] {
         for expression in [
             &coefficient * &quadratic,
             &quadratic * &coefficient,
-            Expr::Mul(Arc::new(coefficient.clone()), Arc::new(quadratic.clone())),
-            Expr::Mul(Arc::new(quadratic.clone()), Arc::new(coefficient)),
+            Expr::new(ExprKind::Mul(coefficient.clone(), quadratic.clone())),
+            Expr::new(ExprKind::Mul(quadratic.clone(), coefficient)),
         ] {
             let result = canonicalize(&expression, true, &mut VariableDomains::default());
             assert!(result.aux_vars.is_empty());
@@ -856,14 +878,14 @@ fn test_canonicalize_mul_scalar_coefficients_preserve_native_quadratic() {
 #[test]
 fn test_canonicalize_division_preserves_native_quadratic() {
     let x = variable(2);
-    let id = x.variable_id().unwrap();
+    let id = x.id();
     for divisor in [
         constant(3.0),
-        constant_vec(vec![3.0]),
-        constant_sparse(crate::sparse::dense_to_csc(&DMatrix::from_element(
+        constant(vec![3.0]),
+        constant(crate::sparse::dense_to_csc(&DMatrix::from_element(
             1, 1, 3.0,
         ))),
-        crate::atoms::reshape(&constant_vec(vec![3.0]), 1),
+        crate::atoms::reshape(&constant(vec![3.0]), 1),
         crate::atoms::cumsum(&constant(3.0)),
         constant(1.0) + constant(2.0),
     ] {
@@ -887,11 +909,11 @@ fn test_canonicalize_division_preserves_native_quadratic() {
 
 #[test]
 fn test_canonicalize_mul_direct_constant_broadcast() {
-    let row = constant_matrix(vec![2.0, -3.0, 0.0], 1, 3);
-    let column = constant_matrix(vec![4.0, -1.0], 2, 1);
+    let row = constant(nalgebra::DMatrix::from_vec(1, 3, vec![2.0, -3.0, 0.0]));
+    let column = constant(nalgebra::DMatrix::from_vec(2, 1, vec![4.0, -1.0]));
     let expected = DMatrix::from_vec(2, 3, vec![8.0, -2.0, -12.0, 3.0, 0.0, 0.0]);
     for (a, b) in [(&row, &column), (&column, &row)] {
-        let expr = Expr::Mul(Arc::new(a.clone()), Arc::new(b.clone()));
+        let expr = Expr::new(ExprKind::Mul(a.clone(), b.clone()));
         let result = canonicalize(&expr, false, &mut VariableDomains::default());
         let lin = result.expr.as_linear();
         assert_eq!(lin.shape, expr.shape());
@@ -905,10 +927,10 @@ fn test_canonicalize_mul_direct_constant_broadcast() {
 #[test]
 #[should_panic]
 fn test_canonicalize_mul_direct_incompatible_shapes() {
-    let expr = Expr::Mul(
-        Arc::new(constant_matrix(vec![1.0; 6], 2, 3)),
-        Arc::new(variable((3, 2))),
-    );
+    let expr = Expr::new(ExprKind::Mul(
+        constant(nalgebra::DMatrix::from_vec(2, 3, vec![1.0; 6])),
+        variable((3, 2)),
+    ));
     let _ = canonicalize(&expr, false, &mut VariableDomains::default());
 }
 
@@ -923,10 +945,14 @@ fn test_canonicalize_variable_product_panics() {
 #[test]
 #[should_panic(expected = "cannot matrix-multiply shapes (2, 3) and (2,)")]
 fn test_canonicalize_invalid_matmul_shape_panics() {
-    let a = constant_matrix(vec![1.0, 3.0, 5.0, 2.0, 4.0, 6.0], 2, 3);
+    let a = constant(nalgebra::DMatrix::from_vec(
+        2,
+        3,
+        vec![1.0, 3.0, 5.0, 2.0, 4.0, 6.0],
+    ));
     let x = variable(2);
     let _ = canonicalize(
-        &Expr::MatMul(Arc::new(a), Arc::new(x)),
+        &Expr::new(ExprKind::MatMul(a, x)),
         false,
         &mut VariableDomains::default(),
     );

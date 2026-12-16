@@ -5,13 +5,16 @@ SPDX-License-Identifier: Apache-2.0
 
 //! Variable creation with builder pattern.
 
-use std::sync::Arc;
-
-use super::expression::{Expr, ExprId, VariableData};
+use super::expression::{Expr, ExprKind, VariableData};
 use super::shape::Shape;
 
-/// Builder for creating variables with various attributes.
-#[derive(Default)]
+/// Build a named or sign-constrained variable.
+///
+/// ```
+/// use cvxrust::VariableBuilder;
+/// let x = VariableBuilder::new(5).name("x").nonneg().build();
+/// assert!(x.is_variable());
+/// ```
 pub struct VariableBuilder {
     shape: Shape,
     name: Option<String>,
@@ -24,23 +27,10 @@ impl VariableBuilder {
     pub fn new(shape: impl Into<Shape>) -> Self {
         Self {
             shape: shape.into(),
-            ..Default::default()
+            name: None,
+            nonneg: false,
+            nonpos: false,
         }
-    }
-
-    /// Create a scalar variable builder.
-    pub fn scalar() -> Self {
-        Self::new(Shape::scalar())
-    }
-
-    /// Create a vector variable builder.
-    pub fn vector(n: usize) -> Self {
-        Self::new(Shape::vector(n))
-    }
-
-    /// Create a matrix variable builder.
-    pub fn matrix(m: usize, n: usize) -> Self {
-        Self::new(Shape::matrix(m, n))
     }
 
     /// Set the name of the variable.
@@ -67,13 +57,12 @@ impl VariableBuilder {
 
     /// Build the variable expression.
     pub fn build(self) -> Expr {
-        Expr::Variable(VariableData {
-            id: ExprId::new(),
+        Expr::new(ExprKind::Variable(VariableData {
             shape: self.shape,
             name: self.name,
             nonneg: self.nonneg,
             nonpos: self.nonpos,
-        })
+        }))
     }
 }
 
@@ -82,14 +71,13 @@ impl VariableBuilder {
 /// # Examples
 ///
 /// ```
-/// use cvxrust::expr::variable;
+/// use cvxrust::variable;
 ///
 /// // Scalar variable
 /// let x = variable(());
 ///
 /// // Vector variable
 /// let y = variable(5);
-/// let y = variable((5,));
 ///
 /// // Matrix variable
 /// let z = variable((3, 4));
@@ -98,102 +86,15 @@ pub fn variable(shape: impl Into<Shape>) -> Expr {
     VariableBuilder::new(shape).build()
 }
 
-/// Extension trait for variable-like operations on Expr.
-///
-/// Sign setters preserve the variable ID and replace the sign declaration on
-/// this expression. Other clones are unchanged. When multiple clones appear in
-/// one problem, their sign declarations are all enforced.
-pub trait VariableExt {
-    /// Declare this variable non-negative, replacing its non-positive declaration.
-    fn nonneg(self) -> Expr;
-
-    /// Declare this variable non-positive, replacing its non-negative declaration.
-    fn nonpos(self) -> Expr;
-
-    /// Give a name to this expression (if it's a variable).
-    fn named(self, name: impl Into<String>) -> Expr;
-}
-
-impl VariableExt for Expr {
-    fn nonneg(self) -> Expr {
-        match self {
-            Expr::Variable(mut v) => {
-                v.nonneg = true;
-                v.nonpos = false;
-                Expr::Variable(v)
-            }
-            other => other,
-        }
-    }
-
-    fn nonpos(self) -> Expr {
-        match self {
-            Expr::Variable(mut v) => {
-                v.nonpos = true;
-                v.nonneg = false;
-                Expr::Variable(v)
-            }
-            other => other,
-        }
-    }
-
-    fn named(self, name: impl Into<String>) -> Expr {
-        match self {
-            Expr::Variable(mut v) => {
-                v.name = Some(name.into());
-                Expr::Variable(v)
-            }
-            other => other,
-        }
-    }
-}
-
-/// Create a named variable with the given shape.
-pub fn named_variable(name: impl Into<String>, shape: impl Into<Shape>) -> Expr {
-    VariableBuilder::new(shape).name(name).build()
-}
-
-/// Create a non-negative variable with the given shape.
-pub fn nonneg_variable(shape: impl Into<Shape>) -> Expr {
-    VariableBuilder::new(shape).nonneg().build()
-}
-
-/// Create a non-positive variable with the given shape.
-pub fn nonpos_variable(shape: impl Into<Shape>) -> Expr {
-    VariableBuilder::new(shape).nonpos().build()
-}
-
-// Convenience functions with common shapes
-
-/// Create a scalar variable.
-pub fn scalar_var() -> Expr {
-    VariableBuilder::scalar().build()
-}
-
-/// Create a vector variable.
-pub fn vector_var(n: usize) -> Expr {
-    VariableBuilder::vector(n).build()
-}
-
-/// Create a matrix variable.
-pub fn matrix_var(m: usize, n: usize) -> Expr {
-    VariableBuilder::matrix(m, n).build()
-}
-
-/// Create an Arc-wrapped variable for use in expressions.
-pub fn var(shape: impl Into<Shape>) -> Arc<Expr> {
-    Arc::new(variable(shape))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn test_variable_builder() {
-        let x = VariableBuilder::vector(5).name("x").nonneg().build();
+        let x = VariableBuilder::new(5).name("x").nonneg().build();
 
-        if let Expr::Variable(v) = &x {
+        if let ExprKind::Variable(v) = x.kind() {
             assert_eq!(v.shape, Shape::vector(5));
             assert_eq!(v.name, Some("x".to_string()));
             assert!(v.nonneg);
@@ -210,10 +111,11 @@ mod tests {
     }
 
     #[test]
-    fn test_variable_ext() {
-        let x = variable(5).nonneg().named("x");
-        if let Expr::Variable(v) = &x {
+    fn test_sign_replacement() {
+        let x = VariableBuilder::new(5).nonpos().nonneg().name("x").build();
+        if let ExprKind::Variable(v) = x.kind() {
             assert!(v.nonneg);
+            assert!(!v.nonpos);
             assert_eq!(v.name, Some("x".to_string()));
         } else {
             panic!("Expected Variable");
@@ -221,9 +123,9 @@ mod tests {
     }
 
     #[test]
-    fn test_convenience_functions() {
-        assert_eq!(scalar_var().shape(), Shape::scalar());
-        assert_eq!(vector_var(5).shape(), Shape::vector(5));
-        assert_eq!(matrix_var(3, 4).shape(), Shape::matrix(3, 4));
+    fn test_variable_shapes() {
+        assert_eq!(variable(()).shape(), Shape::scalar());
+        assert_eq!(variable(5).shape(), Shape::vector(5));
+        assert_eq!(variable((3, 4)).shape(), Shape::matrix(3, 4));
     }
 }

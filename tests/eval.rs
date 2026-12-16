@@ -4,10 +4,9 @@ SPDX-License-Identifier: Apache-2.0
 */
 
 use approx::assert_relative_eq;
-use cvxrust::atoms::slice;
 use cvxrust::prelude::*;
-use cvxrust::sparse::dense_to_csc;
 use nalgebra::DMatrix;
+use nalgebra_sparse::CscMatrix;
 
 const TOL: f64 = 1e-4;
 
@@ -44,11 +43,11 @@ fn test_value_vector_variable_indexing() -> Result<()> {
         vals.as_scalar(),
         Err(CvxError::ShapeMismatch { .. })
     ));
-    // Index operator should behave like &solution[&x]
-    let via_index = &sol[&x];
-    assert!(approx(vals[(0, 0)], via_index[(0, 0)]));
-    assert!(approx(vals[(1, 0)], via_index[(1, 0)]));
-    assert!(approx(vals[(2, 0)], via_index[(2, 0)]));
+    // Expression evaluation agrees with direct primal lookup.
+    let stored = sol.primal(x.id()).unwrap();
+    assert!(approx(vals[(0, 0)], stored[(0, 0)]));
+    assert!(approx(vals[(1, 0)], stored[(1, 0)]));
+    assert!(approx(vals[(2, 0)], stored[(2, 0)]));
     // All elements should be approximately 1.0
     for i in 0..3 {
         assert!(approx(vals[(i, 0)], 1.0));
@@ -73,7 +72,7 @@ fn test_singleton_slices_preserve_dense_values_after_solving() -> Result<()> {
             (Problem::minimize(selected.clone()), 2.0),
             (Problem::maximize(selected.clone()), 2.0),
         ] {
-            let solution = problem.constraint(x.eq(2.0)).solve()?;
+            let solution = problem.subject_to([x.eq(2.0)]).solve()?;
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert!(approx(solution.value.unwrap(), expected_objective));
             let selected_value = selected.value(&solution)?;
@@ -89,6 +88,31 @@ fn test_singleton_slices_preserve_dense_values_after_solving() -> Result<()> {
 }
 
 // affine expressions
+
+#[test]
+fn test_dot_returns_a_scalar_for_vectors() -> Result<()> {
+    let c = constant(vec![2.0, -3.0]);
+    let x = variable(2);
+    for product in [dot(&c, &x), dot(&x, &c)] {
+        assert_eq!(product.shape(), Shape::scalar());
+        let compiled = Problem::minimize(product.clone())
+            .subject_to([x.eq(vec![4.0, 5.0])])
+            .compile()?;
+        assert_relative_eq!(compiled.q(), &[2.0, -3.0][..], epsilon = TOL);
+        let solution = compiled.solve()?;
+        assert_eq!(solution.status, SolveStatus::Optimal);
+        assert!(approx(solution.value.unwrap(), -7.0));
+        let value = product.value(&solution)?;
+        assert!(matches!(value, Array::Scalar(_)));
+        assert!(approx(value.as_scalar()?, -7.0));
+    }
+
+    let column = reshape(&c, (2, 1));
+    assert_eq!(dot(&column, &x).shape(), Shape::vector(1));
+    assert_eq!(dot(&x, &column).shape(), Shape::matrix(1, 1));
+    assert_eq!(dot(&column, &column).shape(), Shape::matrix(1, 1));
+    Ok(())
+}
 
 #[test]
 fn test_value_affine_scale_and_shift() -> Result<()> {
@@ -125,9 +149,9 @@ fn test_value_promote_public_atom() -> Result<()> {
 
 #[test]
 fn test_value_broadcasted_row_and_column_affine_expressions() -> Result<()> {
-    let matrix = constant_matrix(vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0], 2, 3);
-    let row = constant_matrix(vec![10.0, 20.0, 30.0], 1, 3);
-    let col = constant_matrix(vec![100.0, 200.0], 2, 1);
+    let matrix = constant(DMatrix::from_vec(2, 3, vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]));
+    let row = constant(DMatrix::from_vec(1, 3, vec![10.0, 20.0, 30.0]));
+    let col = constant(DMatrix::from_vec(2, 1, vec![100.0, 200.0]));
     let x = variable(());
     let sol = Problem::minimize(x.clone())
         .subject_to([x.eq(0.0)])
@@ -152,8 +176,8 @@ fn test_value_broadcasted_row_and_column_affine_expressions() -> Result<()> {
 fn test_value_matmul_residual() -> Result<()> {
     // minimize ||A x - b||^2  s.t.  x >= 0
     // A = I (2 x 2), b = [3, 4]  =>  x^* = [3, 4], residual = [0, 0]
-    let a = constant_matrix(vec![1.0, 0.0, 0.0, 1.0], 2, 2);
-    let b = constant_vec(vec![3.0, 4.0]);
+    let a = constant(DMatrix::from_vec(2, 2, vec![1.0, 0.0, 0.0, 1.0]));
+    let b = constant(vec![3.0, 4.0]);
     let x = variable(2);
     let residual = matmul(&a, &x) - &b;
 
@@ -206,14 +230,14 @@ fn test_value_quad_form_requires_a_single_column() -> Result<()> {
     let p = eye(2);
     for columns in [0, 2] {
         let x = DMatrix::from_element(2, columns, 1.0);
-        for input in [constant_sparse(dense_to_csc(&x)), constant_dmatrix(x)] {
+        for input in [constant(CscMatrix::from(&x)), constant(x)] {
             assert!(matches!(
                 quad_form(&input, &p).value(&sol),
                 Err(CvxError::InvalidProblem(_))
             ));
         }
     }
-    let x = constant_vec(vec![3.0, 4.0]);
+    let x = constant(vec![3.0, 4.0]);
     assert!(approx(quad_form(&x, &p).value(&sol)?.as_scalar()?, 25.0));
     Ok(())
 }
@@ -255,7 +279,7 @@ fn test_value_norm2_dense_and_sparse_magnitudes() -> Result<()> {
         (vec![f64::INFINITY, f64::NAN], f64::NAN),
     ] {
         let x = DMatrix::from_vec(entries.len(), 1, entries);
-        for input in [constant_sparse(dense_to_csc(&x)), constant_dmatrix(x)] {
+        for input in [constant(CscMatrix::from(&x)), constant(x)] {
             let norm = norm2(&input).value(&sol)?.as_scalar()?;
             if expected.is_nan() {
                 assert!(norm.is_nan());
@@ -288,7 +312,7 @@ fn test_value_norm_inf() -> Result<()> {
     let x = variable(2);
     let obj = norm_inf(&x);
     let sol = Problem::minimize(obj.clone())
-        .subject_to([x.ge(constant_vec(vec![1.0, 2.0]))])
+        .subject_to([x.ge(constant(vec![1.0, 2.0]))])
         .solve()?;
     assert_eq!(sol.status, SolveStatus::Optimal);
 
@@ -337,7 +361,9 @@ fn test_value_abs() -> Result<()> {
 fn test_value_propagates_missing_variable() -> Result<()> {
     let x = variable(());
     let y = variable(());
-    let sol = Problem::minimize(x.clone()).constraint(x.ge(1.0)).solve()?;
+    let sol = Problem::minimize(x.clone())
+        .subject_to([x.ge(1.0)])
+        .solve()?;
     assert_eq!(sol.status, SolveStatus::Optimal);
     assert!(approx(x.value(&sol)?.as_scalar()?, 1.0));
 
@@ -352,11 +378,11 @@ fn test_value_uses_the_supplied_solution() -> Result<()> {
     let x = variable(2);
     let length = norm2(&x);
     let first = Problem::minimize(sum(&x))
-        .constraint(x.eq(constant_vec(vec![3.0, 4.0])))
+        .subject_to([x.eq(constant(vec![3.0, 4.0]))])
         .solve()?;
     assert_eq!(first.status, SolveStatus::Optimal);
     let second = Problem::minimize(sum(&x))
-        .constraint(x.eq(constant_vec(vec![5.0, 12.0])))
+        .subject_to([x.eq(constant(vec![5.0, 12.0]))])
         .solve()?;
     assert_eq!(second.status, SolveStatus::Optimal);
 
@@ -407,7 +433,7 @@ fn test_parity_scalar_variable() -> Result<()> {
         .solve()?;
     assert_eq!(sol.status, SolveStatus::Optimal);
 
-    let stored = sol.get_value(x.variable_id().unwrap()).unwrap();
+    let stored = sol.primal(x.id()).unwrap();
     let evaluated = x.value(&sol)?.as_scalar()?;
     assert!(approx(evaluated, stored.as_scalar()?));
     assert!(approx(evaluated, 5.0));
@@ -418,11 +444,11 @@ fn test_parity_scalar_variable() -> Result<()> {
 fn test_parity_vector_variable_all_elements() -> Result<()> {
     let x = variable(4);
     let sol = Problem::minimize(sum(&x))
-        .subject_to([x.ge(constant_vec(vec![1.0, 2.0, 3.0, 4.0]))])
+        .subject_to([x.ge(constant(vec![1.0, 2.0, 3.0, 4.0]))])
         .solve()?;
     assert_eq!(sol.status, SolveStatus::Optimal);
 
-    let stored = &sol[&x];
+    let stored = sol.primal(x.id()).unwrap();
     let evaluated = x.value(&sol)?;
     for i in 0..4 {
         assert!(
@@ -438,11 +464,11 @@ fn test_parity_vector_variable_all_elements() -> Result<()> {
 fn test_parity_large_vector_variable() -> Result<()> {
     let x = variable(5);
     let sol = Problem::minimize(sum(&x))
-        .subject_to([x.ge(constant_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0]))])
+        .subject_to([x.ge(constant(vec![1.0, 2.0, 3.0, 4.0, 5.0]))])
         .solve()?;
     assert_eq!(sol.status, SolveStatus::Optimal);
 
-    let stored = &sol[&x];
+    let stored = sol.primal(x.id()).unwrap();
     let evaluated = x.value(&sol)?;
     for i in 0..5 {
         assert!(
@@ -481,7 +507,7 @@ fn test_value_maximization_objective_matches_solution_value() -> Result<()> {
 #[test]
 fn test_value_lp_objective_matches_solution_value() -> Result<()> {
     let x = variable(3);
-    let c = constant_vec(vec![1.0, 2.0, 3.0]);
+    let c = constant(vec![1.0, 2.0, 3.0]);
     let obj = dot(&c, &x);
     let sol = Problem::minimize(obj.clone())
         .subject_to([x.ge(1.0)])

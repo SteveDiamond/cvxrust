@@ -88,7 +88,7 @@ pub(super) fn eval_matmul(
     b: Array,
     b_shape: &Shape,
 ) -> crate::Result<Array> {
-    let shape = a_shape.try_matmul(b_shape)?;
+    let shape = a_shape.try_dense_matmul(b_shape)?;
     super::check_shape(&a, a_shape)?;
     super::check_shape(&b, b_shape)?;
     let mut am = arr_to_dense(a);

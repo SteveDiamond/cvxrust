@@ -5,26 +5,25 @@ SPDX-License-Identifier: Apache-2.0
 
 use approx::assert_abs_diff_eq;
 use cvxrust::prelude::*;
-use cvxrust::sparse::csc_from_triplets;
-use nalgebra_sparse::CscMatrix;
-use std::sync::Arc;
+use nalgebra::DMatrix;
+use nalgebra_sparse::{CooMatrix, CscMatrix};
 
 #[test]
 fn objectives_require_exactly_one_entry() {
     for objective in [
         variable(2),
         variable((usize::MAX, usize::MAX)),
-        constant_vec(vec![1.0, 2.0]),
-        constant_matrix(vec![1.0, 2.0], 1, 2),
-        constant_matrix(vec![1.0; 4], 2, 2),
+        constant(vec![1.0, 2.0]),
+        constant(DMatrix::from_vec(1, 2, vec![1.0, 2.0])),
+        constant(DMatrix::from_vec(2, 2, vec![1.0; 4])),
         variable(0),
-        constant_vec(Vec::new()),
-        constant_matrix(Vec::new(), 1, 0),
-        constant_sparse(CscMatrix::zeros(0, 1)),
+        constant(Vec::new()),
+        constant(DMatrix::from_vec(1, 0, Vec::new())),
+        constant(CscMatrix::zeros(0, 1)),
     ] {
         for problem in [
-            Problem::minimize(objective.clone()).build(),
-            Problem::maximize(objective.clone()).build(),
+            Problem::minimize(objective.clone()),
+            Problem::maximize(objective.clone()),
         ] {
             assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
         }
@@ -37,7 +36,7 @@ fn solve_rejects_variables_with_more_than_two_axes() {
     for problem in [
         Problem::minimize(sum(&x)),
         Problem::minimize(sum_axis(&x, 2)),
-        Problem::minimize(constant(0.0)).constraint(sum(&x).eq(1.0)),
+        Problem::minimize(constant(0.0)).subject_to([sum(&x).eq(1.0)]),
     ] {
         assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
     }
@@ -54,64 +53,12 @@ fn solve_rejects_targets_with_more_than_two_axes() {
         zeros(vec![1, 1, 2]),
     ] {
         for problem in [
-            Problem::minimize(sum(&expr)).constraint(x.eq(3.0)),
-            Problem::minimize(x.clone()).constraint(sum(&expr).eq(3.0)),
+            Problem::minimize(sum(&expr)).subject_to([x.eq(3.0)]),
+            Problem::minimize(x.clone()).subject_to([sum(&expr).eq(3.0)]),
         ] {
             assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
         }
     }
-}
-
-#[test]
-fn solve_checks_each_variable_occurrence_before_deduplication() {
-    let x = variable(());
-    let mut other = x.clone();
-    let Expr::Variable(data) = &mut other else {
-        unreachable!()
-    };
-    data.shape = vec![1, 1, 2].into();
-
-    for problem in [
-        Problem::minimize(sum_axis(&other, 2)).constraint(x.eq(1.0)),
-        Problem::minimize(constant(0.0)).subject_to([sum(&other).eq(1.0), x.eq(1.0)]),
-    ] {
-        let problem = problem.build();
-        assert_eq!(
-            problem.variable_shapes(),
-            vec![(x.variable_id().unwrap(), Shape::scalar())]
-        );
-        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
-    }
-}
-
-#[test]
-fn shared_variable_ids_require_matching_storage_dimensions() -> Result<()> {
-    let x = variable(2);
-    let with_shape = |shape| {
-        let Expr::Variable(mut data) = x.clone() else {
-            unreachable!()
-        };
-        data.shape = shape;
-        Expr::Variable(data)
-    };
-
-    for shape in [Shape::scalar(), Shape::vector(0), Shape::matrix(1, 2)] {
-        let other = with_shape(shape);
-        for problem in [
-            Problem::minimize(sum(&x)).constraint(other.eq(1.0)),
-            Problem::minimize(constant(0.0)).subject_to([sum(&other).eq(2.0), x.eq(1.0)]),
-        ] {
-            assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
-        }
-    }
-
-    let column = with_shape(Shape::matrix(2, 1));
-    let solution = Problem::minimize(sum(&x))
-        .constraint(column.eq(1.0))
-        .solve()?;
-    assert_eq!(solution.status, SolveStatus::Optimal);
-    assert_abs_diff_eq!(solution.value.unwrap(), 2.0, epsilon = 1e-7);
-    Ok(())
 }
 
 #[test]
@@ -131,7 +78,7 @@ fn objective_size_is_checked_before_constraints() {
     let expected = Problem::minimize(objective.clone()).solve().unwrap_err();
     let invalid = variable(vec![1, 1, 2]);
     let actual = Problem::minimize(objective)
-        .constraint(sum(&invalid).eq(1.0))
+        .subject_to([sum(&invalid).eq(1.0)])
         .solve()
         .unwrap_err();
     assert!(matches!(actual, CvxError::InvalidProblem(_)));
@@ -141,7 +88,7 @@ fn objective_size_is_checked_before_constraints() {
 #[test]
 fn objective_size_is_checked_before_dcp() {
     for (shape, scalar) in [(Shape::scalar(), true), (Shape::vector(2), false)] {
-        let problem = Problem::maximize(power(&variable(shape), 2.0)).build();
+        let problem = Problem::maximize(power(&variable(shape), 2.0));
         assert!(!problem.is_dcp());
         match problem.solve() {
             Err(CvxError::NotDcp(_)) if scalar => {}
@@ -157,44 +104,56 @@ fn scalar_objective_representations_preserve_values() -> Result<()> {
         for objective in [
             constant(value),
             reshape(&constant(value), 1),
-            constant_matrix(vec![value], 1, 1),
-            constant_sparse(csc_from_triplets(1, 1, vec![0], vec![0], vec![value])),
+            constant(DMatrix::from_vec(1, 1, vec![value])),
+            constant(CscMatrix::from(
+                &CooMatrix::try_from_triplets(1, 1, vec![0], vec![0], vec![value]).unwrap(),
+            )),
         ] {
             for problem in [
-                Problem::minimize(objective.clone()).build(),
-                Problem::maximize(objective.clone()).build(),
+                Problem::minimize(objective.clone()),
+                Problem::maximize(objective.clone()),
             ] {
                 let solution = problem.solve().unwrap();
                 assert_eq!(solution.status, SolveStatus::Optimal);
                 assert_abs_diff_eq!(solution.value.unwrap(), value, epsilon = 1e-7);
-                assert!(solution.primal.as_ref().unwrap().is_empty());
+                assert!(solution.primal(problem.objective().expr().id()).is_none());
             }
         }
     }
     for problem in [
-        Problem::minimize(constant_sparse(CscMatrix::zeros(1, 1))).build(),
-        Problem::maximize(constant_sparse(CscMatrix::zeros(1, 1))).build(),
+        Problem::minimize(constant(CscMatrix::zeros(1, 1))),
+        Problem::maximize(constant(CscMatrix::zeros(1, 1))),
     ] {
         let solution = problem.solve().unwrap();
         assert_eq!(solution.status, SolveStatus::Optimal);
         assert_abs_diff_eq!(solution.value.unwrap(), 0.0, epsilon = 1e-7);
     }
 
-    for shape in [Shape::scalar(), Shape::vector(1), Shape::matrix(1, 1)] {
-        let x = variable(shape);
+    for (x, scalar) in [
+        (variable(()), true),
+        (variable(1), false),
+        (variable((1, 1)), false),
+    ] {
         let objective = 3.0 * &x + constant(7.0);
-        for problem in [
-            Problem::minimize(objective.clone())
-                .constraint(x.eq(2.0))
-                .build(),
-            Problem::maximize(objective.clone())
-                .constraint(x.eq(2.0))
-                .build(),
+        for (problem, expected_dual) in [
+            (Problem::minimize(objective.clone()), -3.0),
+            (Problem::maximize(objective), 3.0),
         ] {
-            let solution = problem.solve().unwrap();
+            let problem = problem.subject_to([x.eq(2.0)]);
+            let solution = problem.solve()?;
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert_abs_diff_eq!(solution.value.unwrap(), 13.0, epsilon = 1e-7);
+            let primal = solution.primal(x.id()).unwrap();
+            let dual = problem.constraints()[0].dual_value(&solution)?;
+            for value in [primal, dual] {
+                if scalar {
+                    assert!(matches!(value, Array::Scalar(_)));
+                } else {
+                    assert!(matches!(value, Array::Dense(m) if m.shape() == (1, 1)));
+                }
+            }
             assert_abs_diff_eq!(x.value(&solution)?.as_scalar()?, 2.0, epsilon = 1e-7);
+            assert_abs_diff_eq!(dual.as_scalar()?, expected_dual, epsilon = 1e-7);
         }
     }
     Ok(())
@@ -203,27 +162,27 @@ fn scalar_objective_representations_preserve_values() -> Result<()> {
 #[test]
 fn sparse_scalar_objectives_compose() -> Result<()> {
     let x = variable(2);
-    let scalar = constant_sparse(csc_from_triplets(1, 1, vec![0], vec![0], vec![2.0]));
+    let scalar = constant(CscMatrix::from(
+        &CooMatrix::try_from_triplets(1, 1, vec![0], vec![0], vec![2.0]).unwrap(),
+    ));
     for (objective, expected) in [
         (sum(&(&x + &scalar)), 6.0),
         (quad_over_lin(&x, &scalar), 1.0),
     ] {
         for problem in [
-            Problem::minimize(objective.clone())
-                .constraint(x.eq(1.0))
-                .build(),
-            Problem::maximize(-&objective).constraint(x.eq(1.0)).build(),
+            Problem::minimize(objective.clone()).subject_to([x.eq(1.0)]),
+            Problem::maximize(-&objective).subject_to([x.eq(1.0)]),
         ] {
             let solution = problem.solve().unwrap();
             assert_eq!(solution.status, SolveStatus::Optimal);
-            let expected = if problem.objective.is_minimize() {
+            let expected = if problem.objective().is_minimize() {
                 expected
             } else {
                 -expected
             };
             assert_abs_diff_eq!(solution.value.unwrap(), expected, epsilon = 1e-7);
             assert_abs_diff_eq!(
-                problem.objective.expr().value(&solution)?.as_scalar()?,
+                problem.objective().expr().value(&solution)?.as_scalar()?,
                 expected,
                 epsilon = 1e-7
             );
@@ -233,100 +192,12 @@ fn sparse_scalar_objectives_compose() -> Result<()> {
 }
 
 #[test]
-fn direct_arithmetic_objectives_broadcast_scalar_constants() {
-    let x = variable(2);
-    for scalar in [
-        constant(2.0),
-        constant_matrix(vec![2.0], 1, 1),
-        constant_sparse(csc_from_triplets(1, 1, vec![0], vec![0], vec![2.0])),
-    ] {
-        for (a, b) in [(x.clone(), scalar.clone()), (scalar, x.clone())] {
-            for (expr, expected) in [
-                (Expr::Add(Arc::new(a.clone()), Arc::new(b.clone())), 6.0),
-                (Expr::Mul(Arc::new(a.clone()), Arc::new(b.clone())), 4.0),
-            ] {
-                for problem in [
-                    Problem::minimize(sum(&expr)).constraint(x.eq(1.0)).build(),
-                    Problem::maximize(sum(&expr)).constraint(x.eq(1.0)).build(),
-                ] {
-                    let solution = problem.solve().unwrap();
-                    assert_eq!(solution.status, SolveStatus::Optimal);
-                    assert_abs_diff_eq!(solution.value.unwrap(), expected, epsilon = 1e-7);
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn direct_extrema_objectives_broadcast_in_both_operand_orders() {
-    let x = variable(2);
-    for scalar in [
-        constant(1.0),
-        constant_matrix(vec![1.0], 1, 1),
-        constant_sparse(csc_from_triplets(1, 1, vec![0], vec![0], vec![1.0])),
-    ] {
-        for args in [
-            vec![Arc::new(x.clone()), Arc::new(scalar.clone())],
-            vec![Arc::new(scalar), Arc::new(x.clone())],
-        ] {
-            for (expr, minimize, expected) in [
-                (Expr::Maximum(args.clone()), true, 4.0),
-                (Expr::Minimum(args), false, -1.0),
-            ] {
-                assert_eq!(expr.shape(), Shape::vector(2));
-                let builder = if minimize {
-                    Problem::minimize(sum(&expr))
-                } else {
-                    Problem::maximize(sum(&expr))
-                };
-                let solution = builder
-                    .constraint(x.eq(constant_vec(vec![-2.0, 3.0])))
-                    .solve()
-                    .unwrap();
-                assert_eq!(solution.status, SolveStatus::Optimal);
-                assert_abs_diff_eq!(solution.value.unwrap(), expected, epsilon = 1e-7);
-                assert!(matches!(
-                    Problem::minimize(expr).solve(),
-                    Err(CvxError::InvalidProblem(_))
-                ));
-            }
-        }
-    }
-}
-
-#[test]
-fn direct_extrema_objectives_broadcast_rows_and_columns() {
-    let x = variable((2, 2));
-    let args = vec![
-        Arc::new(x.clone()),
-        Arc::new(constant_matrix(vec![1.0, 2.0], 1, 2)),
-        Arc::new(constant_matrix(vec![-1.0, 2.0], 2, 1)),
-    ];
-    for (builder, expected) in [
-        (Problem::minimize(sum(&Expr::Maximum(args.clone()))), 10.0),
-        (Problem::maximize(sum(&Expr::Minimum(args))), -7.0),
-    ] {
-        let solution = builder
-            .constraint(x.eq(constant_matrix(vec![-2.0, 4.0, 3.0, -5.0], 2, 2)))
-            .solve()
-            .unwrap();
-        assert_eq!(solution.status, SolveStatus::Optimal);
-        assert_abs_diff_eq!(solution.value.unwrap(), expected, epsilon = 1e-7);
-    }
-}
-
-#[test]
 fn vector_matrix_objectives_preserve_vector_results() {
     let x = variable(1);
     let y = variable((1, 2));
-    let row = constant_matrix(vec![2.0, 3.0], 1, 2);
-    let sparse_row = constant_sparse(csc_from_triplets(
-        1,
-        2,
-        vec![0, 0],
-        vec![0, 1],
-        vec![2.0, 3.0],
+    let row = constant(DMatrix::from_vec(1, 2, vec![2.0, 3.0]));
+    let sparse_row = constant(CscMatrix::from(
+        &CooMatrix::try_from_triplets(1, 2, vec![0, 0], vec![0, 1], vec![2.0, 3.0]).unwrap(),
     ));
     for (product, constraint) in [
         (matmul(&x, &row), x.eq(2.0)),
@@ -336,11 +207,11 @@ fn vector_matrix_objectives_preserve_vector_results() {
         assert_eq!(product.shape(), Shape::vector(2));
         let objective = sum_axis(&product, 0);
         assert_eq!(objective.shape(), Shape::scalar());
-        for builder in [
+        for problem in [
             Problem::minimize(objective.clone()),
             Problem::maximize(objective.clone()),
         ] {
-            let solution = builder.constraint(constraint.clone()).solve().unwrap();
+            let solution = problem.subject_to([constraint.clone()]).solve().unwrap();
             assert_eq!(solution.status, SolveStatus::Optimal);
             assert_abs_diff_eq!(solution.value.unwrap(), 10.0, epsilon = 1e-7);
             let Array::Dense(values) = product.value(&solution).unwrap() else {

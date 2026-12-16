@@ -13,5 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 pub mod curvature;
 pub mod sign;
 
-pub use curvature::{Curvature, PsdStatus, add_curvature, scalar_mul_curvature};
-pub use sign::{Sign, add_sign, mul_sign};
+pub use curvature::Curvature;
+#[cfg(test)]
+pub(crate) use curvature::PsdStatus;
+pub use sign::Sign;

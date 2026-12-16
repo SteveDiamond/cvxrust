@@ -3,7 +3,6 @@ Copyright 2026 CVXRust Authors
 SPDX-License-Identifier: Apache-2.0
 */
 
-use cvxrust::atoms::{index, indexc, select, slice, slicec};
 use cvxrust::prelude::*;
 use nalgebra::DMatrix;
 
@@ -12,7 +11,7 @@ const TOL: f64 = 1e-4;
 #[test]
 fn test_matrix_solution_recovery_preserves_shape_and_order() {
     let x = variable((2, 2));
-    let target = constant_dmatrix(DMatrix::from_row_slice(2, 2, &[1.0, 2.0, 3.0, 4.0]));
+    let target = constant(DMatrix::from_row_slice(2, 2, &[1.0, 2.0, 3.0, 4.0]));
 
     let sol = Problem::minimize(sum(&x))
         .subject_to([x.eq(target)])
@@ -80,7 +79,7 @@ fn test_matrix_column_select_constraints_affect_selected_column() {
     let x = variable((3, 4));
 
     let sol = Problem::minimize(sum(&x))
-        .subject_to([x.ge(0.0), indexc(&x, 2).ge(3.0)])
+        .subject_to([x.ge(0.0), index_col(&x, 2).ge(3.0)])
         .solve()
         .expect("problem should solve");
     assert_eq!(sol.status, SolveStatus::Optimal);
@@ -99,11 +98,11 @@ fn test_matrix_column_select_constraints_affect_selected_column() {
 }
 
 #[test]
-fn test_matrix_column_slice_alias_constraints_affect_selected_columns() {
+fn test_matrix_column_slice_constraints_affect_selected_columns() {
     let x = variable((3, 4));
 
     let sol = Problem::minimize(sum(&x))
-        .subject_to([x.ge(0.0), slicec(&x, 1, 3).ge(6.0)])
+        .subject_to([x.ge(0.0), slice_cols(&x, 1, 3).ge(6.0)])
         .solve()
         .expect("problem should solve");
     assert_eq!(sol.status, SolveStatus::Optimal);
