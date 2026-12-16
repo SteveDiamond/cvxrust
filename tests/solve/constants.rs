@@ -124,6 +124,37 @@ fn quadratic_ratios_respect_the_sign_of_a_variable_denominator() -> Result<()> {
 }
 
 #[test]
+fn quadratic_ratios_check_optimal_points_against_the_original_domain() -> Result<()> {
+    let x = variable(());
+    // The sign rules cannot prove x - |x| <= 0. The closed cone admits x = 0.
+    let denominator = &x - norm_inf(&abs(&x));
+    let ratio = quad_over_lin(&x, &denominator);
+    // The conic coefficients cancel, but the offset is lost when evaluating at x = 1.
+    let rounded = &x + constant(1e-20) - &x;
+    for problem in [
+        Problem::minimize(ratio.clone()),
+        Problem::minimize(constant(1.0)).subject_to([ratio.le(1.0)]),
+        Problem::minimize(quad_over_lin(&constant(0.0), &rounded)).subject_to([x.eq(1.0)]),
+    ] {
+        let compiled = problem.compile()?;
+        assert!(matches!(compiled.solve(), Err(CvxError::SolverError(_))));
+        let limited = compiled.solve_with(Settings {
+            max_iter: 0,
+            ..Settings::default()
+        })?;
+        assert_eq!(limited.status, SolveStatus::MaxIterations);
+    }
+
+    // No fixed lower bound on positive denominators.
+    let shifted = denominator + constant(1e-8);
+    let solution = Problem::minimize(quad_over_lin(&x, &shifted)).solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    assert!(shifted.value(&solution)?.as_scalar()? > 0.0);
+    assert_abs_diff_eq!(solution.value.unwrap(), 0.0, epsilon = 1e-7);
+    Ok(())
+}
+
+#[test]
 fn exact_vector_norms_preserve_the_square_root_domain() {
     let k = 12_345.0;
     let m = 15_000_001.0;

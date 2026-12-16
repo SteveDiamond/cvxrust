@@ -291,6 +291,8 @@ impl Problem {
     /// reduced-accuracy outcomes. Inspect [`Solution::status`] for the termination
     /// reason. Validation, solver setup, and objective evaluation errors
     /// return `Err`. A failed solver run returns [`CvxError::SolverTerminated`].
+    /// If a reported optimum violates the strict denominator domain of
+    /// [`quad_over_lin`](crate::quad_over_lin), this returns [`CvxError::SolverError`].
     ///
     /// [`Solution::value`] contains the original objective evaluated at the
     /// returned iterate, including any `NaN` or infinity produced by evaluation.

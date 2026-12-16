@@ -15,8 +15,10 @@ use crate::canon::constraints::canonicalize_constraint;
 use crate::canon::{ConeConstraint, LinExpr, VariableDomains, canonicalize};
 use crate::constraints::{ConstraintId, ConstraintKind};
 use crate::error::{CvxError, Result};
-use crate::expr::{ExprId, Shape};
-use crate::solver::{Settings, Solution, StuffedProblem, solve, stuff_problem, unpack_array};
+use crate::expr::{Expr, ExprId, Shape};
+use crate::solver::{
+    Settings, Solution, SolveStatus, StuffedProblem, solve, stuff_problem, unpack_array,
+};
 
 /// A validated conic problem produced by [`Problem::compile`].
 ///
@@ -29,6 +31,7 @@ pub struct CompiledProblem {
     objective: Objective,
     data: StuffedProblem,
     constraints: Vec<DualRecovery>,
+    positive_denominators: Vec<Expr>,
     // Identify this compilation without keeping its matrices alive in solutions.
     token: Arc<()>,
 }
@@ -107,6 +110,7 @@ impl CompiledProblem {
             objective: problem.objective.clone(),
             data,
             constraints,
+            positive_denominators: domains.positive_denominators,
             token: Arc::new(()),
         })
     }
@@ -122,6 +126,19 @@ impl CompiledProblem {
     /// original problem. See [`Problem::solve_with`] for outcome handling.
     pub fn solve_with(&self, settings: Settings) -> Result<Solution> {
         let mut solution = solve(&self.data, &settings)?;
+        if matches!(
+            solution.status,
+            SolveStatus::Optimal | SolveStatus::OptimalInaccurate
+        ) {
+            for denominator in &self.positive_denominators {
+                let y = denominator.value(&solution)?.as_scalar()?;
+                if !y.is_finite() || y <= 0.0 {
+                    return Err(CvxError::SolverError(format!(
+                        "Solver reported an optimum with quad_over_lin denominator {y}, expected a finite positive value"
+                    )));
+                }
+            }
+        }
         solution.compilation = Some(Arc::clone(&self.token));
         if let Some(raw) = &solution.raw_dual {
             for constraint in &self.constraints {
