@@ -214,13 +214,15 @@ impl Problem {
         sorted_variables(shapes)
     }
 
-    /// Check shapes and disciplined convex programming rules without solving.
+    /// Check shapes, disciplined convex programming rules, and the compiled
+    /// numerical data without running the solver.
     ///
     /// The objective must contain one entry. Expressions must be scalars,
     /// vectors, or matrices. All occurrences of a variable must agree on
-    /// their row and column counts.
+    /// their row and column counts. Use [`Self::compile`] directly to keep
+    /// the validated data for inspection or solving.
     pub fn validate(&self) -> Result<()> {
-        self.validated_variables().map(|_| ())
+        self.compile().map(drop)
     }
 
     fn validated_variables(&self) -> Result<Vec<(ExprId, Shape)>> {
@@ -246,6 +248,7 @@ impl Problem {
     ///
     /// The returned data can be inspected or solved repeatedly with different
     /// settings. Variable sign declarations become elementwise bounds.
+    /// Nonfinite coefficients or objective offsets return [`CvxError::InvalidProblem`].
     pub fn compile(&self) -> Result<CompiledProblem> {
         CompiledProblem::new(self, self.validated_variables()?)
     }

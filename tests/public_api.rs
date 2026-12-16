@@ -37,6 +37,37 @@ fn constants_retain_rank_and_storage() {
 }
 
 #[test]
+fn nonfinite_conic_data_is_rejected_before_solving() {
+    let x = variable(());
+    for bound in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let problem = Problem::minimize(x.clone()).subject_to([x.ge(bound)]);
+        assert!(matches!(
+            problem.validate(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+        assert!(matches!(
+            problem.compile(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+        assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+    }
+
+    // Finite inputs can overflow when forming P, q, A or the objective offset.
+    let large = f64::MAX * &x;
+    for problem in [
+        Problem::minimize(sum_squares(&large)),
+        Problem::minimize(&large + &large),
+        Problem::minimize(x.clone()).subject_to([(&large + &large).le(1.0)]),
+        Problem::minimize(constant(f64::MAX) + constant(f64::MAX)),
+    ] {
+        assert!(matches!(
+            problem.compile(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+    }
+}
+
+#[test]
 fn vector_rank_survives_when_constant_folding_is_unavailable() -> Result<()> {
     for excluded in [f64::INFINITY, f64::NAN] {
         let diagonal = diag(&constant(vec![excluded, 2.0]));

@@ -14,6 +14,7 @@ use std::ops::Range;
 use nalgebra_sparse::CscMatrix;
 
 use crate::canon::{ConeConstraint, LinExpr, QuadExpr};
+use crate::error::{CvxError, Result};
 use crate::expr::{ExprId, Shape};
 use crate::sparse::{csc_from_triplets, csc_scale};
 
@@ -88,6 +89,39 @@ pub(crate) struct StuffedProblem {
     pub var_map: VariableMap,
     /// Constant offset in objective.
     pub objective_offset: f64,
+}
+
+impl StuffedProblem {
+    // Validate after assembly so unused entries can be sliced away and
+    // arithmetic overflow in the generated coefficients is still detected.
+    pub(crate) fn validate(&self) -> Result<()> {
+        for (name, values) in [
+            ("P", self.p.values()),
+            ("q", self.q.as_slice()),
+            ("A", self.a.values()),
+            ("b", self.b.as_slice()),
+            (
+                "objective offset",
+                std::slice::from_ref(&self.objective_offset),
+            ),
+        ] {
+            if values.iter().any(|v| !v.is_finite()) {
+                return Err(CvxError::InvalidProblem(format!(
+                    "Compiled {name} contains a nonfinite value"
+                )));
+            }
+        }
+        for cone in &self.cones {
+            if let Cone::Power(alpha) = *cone {
+                if !(0.0 < alpha && alpha < 1.0) {
+                    return Err(CvxError::InvalidProblem(
+                        "Power cone exponent must be strictly between 0 and 1".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Build the stuffed problem from canonicalized components.

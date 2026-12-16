@@ -74,6 +74,8 @@ impl CompiledProblem {
         }
 
         let mut data = stuff_problem(&quadratic, &cones, &variables);
+        data.validate()?;
+
         // Keep auxiliary columns in the conic data, but recover only the
         // variables that occur in the model.
         for (id, _) in &variables[original_count..] {
