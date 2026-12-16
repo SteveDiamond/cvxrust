@@ -10,72 +10,75 @@ SPDX-License-Identifier: Apache-2.0
 //! - NonNeg: `A x + b >= 0` (nonnegative orthant)
 //! - SOC: `||x||_2 <= t` (second-order cone)
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::expr::Expr;
+use crate::{Array, CvxError, Expr, ExprId, Result, Solution};
 
-/// A constraint in an optimization problem.
+/// The identity of a constraint or one occurrence of a repeated constraint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConstraintId(u64);
+
+impl ConstraintId {
+    fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// A constraint created with [`Expr::eq`], [`Expr::le`], [`Expr::ge`], or
+/// [`Constraint::soc`].
 #[derive(Debug, Clone)]
-pub enum Constraint {
-    /// Equality constraint: `expr == 0`.
-    /// Maps to the zero cone.
-    Zero(Arc<Expr>),
+pub struct Constraint {
+    id: ConstraintId,
+    kind: ConstraintKind,
+}
 
-    /// Inequality constraint: `expr >= 0`.
-    /// Maps to the nonnegative orthant cone.
-    NonNeg(Arc<Expr>),
-
-    /// Second-order cone constraint: `||x||_2 <= t`.
-    /// The `t` argument must be scalar; `x` can be a vector.
-    SOC {
-        /// The scalar upper bound.
-        t: Arc<Expr>,
-        /// The vector argument.
-        x: Arc<Expr>,
-    },
+#[derive(Debug, Clone)]
+pub(crate) enum ConstraintKind {
+    Zero(Expr),
+    NonNeg(Expr),
+    Soc { t: Expr, x: Expr },
 }
 
 impl Constraint {
-    /// Create an equality constraint: `lhs == rhs` (with broadcasting).
-    pub fn eq(lhs: Expr, rhs: Expr) -> Self {
-        let (lhs, rhs) = Self::broadcast_if_needed(lhs, rhs);
-        Constraint::Zero(Arc::new(Expr::Add(
-            Arc::new(lhs),
-            Arc::new(Expr::Neg(Arc::new(rhs))),
-        )))
-    }
-
-    /// Create an inequality constraint: `lhs <= rhs` (with broadcasting).
-    pub fn leq(lhs: Expr, rhs: Expr) -> Self {
-        let (lhs, rhs) = Self::broadcast_if_needed(lhs, rhs);
-        // lhs <= rhs  <=>  rhs - lhs >= 0
-        Constraint::NonNeg(Arc::new(Expr::Add(
-            Arc::new(rhs),
-            Arc::new(Expr::Neg(Arc::new(lhs))),
-        )))
-    }
-
-    /// Create an inequality constraint: `lhs >= rhs` (with broadcasting).
-    pub fn geq(lhs: Expr, rhs: Expr) -> Self {
-        let (lhs, rhs) = Self::broadcast_if_needed(lhs, rhs);
-        // lhs >= rhs  <=>  lhs - rhs >= 0
-        Constraint::NonNeg(Arc::new(Expr::Add(
-            Arc::new(lhs),
-            Arc::new(Expr::Neg(Arc::new(rhs))),
-        )))
-    }
-
-    /// Broadcast scalars to match shapes if needed.
-    fn broadcast_if_needed(lhs: Expr, rhs: Expr) -> (Expr, Expr) {
-        crate::atoms::broadcast::broadcast_exprs(lhs, rhs)
-    }
-
-    /// Create a SOC constraint: `||x||_2 <= t`.
-    pub fn soc(t: Expr, x: Expr) -> Self {
-        Constraint::SOC {
-            t: Arc::new(t),
-            x: Arc::new(x),
+    fn new(kind: ConstraintKind) -> Self {
+        Self {
+            id: ConstraintId::new(),
+            kind,
         }
+    }
+
+    /// Create a second-order cone constraint `||x||_2 <= t` with scalar `t`.
+    pub fn soc(t: Expr, x: Expr) -> Self {
+        Self::new(ConstraintKind::Soc { t, x })
+    }
+
+    /// The identity used by [`Solution::dual`].
+    ///
+    /// Clones share their ID. If the same constraint appears more than once,
+    /// each entry in [`Problem::constraints`](crate::Problem::constraints)
+    /// receives its own ID.
+    pub fn id(&self) -> ConstraintId {
+        self.id
+    }
+
+    pub(crate) fn kind(&self) -> &ConstraintKind {
+        &self.kind
+    }
+
+    pub(crate) fn assign_new_id(&mut self) {
+        self.id = ConstraintId::new();
+    }
+
+    /// Return the dual value of this constraint.
+    ///
+    /// An error indicates that no dual is available or that this handle
+    /// occurs more than once. For repeated constraints, query each entry of
+    /// [`Problem::constraints`](crate::Problem::constraints) separately.
+    pub fn dual_value<'a>(&self, solution: &'a Solution) -> Result<&'a Array> {
+        solution.dual(self.id()).ok_or_else(|| {
+            CvxError::InvalidProblem("constraint has no unique dual in this solution".into())
+        })
     }
 
     /// Check if this constraint is DCP-compliant.
@@ -85,24 +88,24 @@ impl Constraint {
     /// - NonNeg: expression must be concave (`concave >= 0`)
     /// - SOC: both t and x must be affine
     pub fn is_dcp(&self) -> bool {
-        match self {
-            Constraint::Zero(expr) => expr.is_affine(),
-            Constraint::NonNeg(expr) => expr.is_concave(),
-            Constraint::SOC { t, x } => t.is_affine() && x.is_affine(),
+        match self.kind() {
+            ConstraintKind::Zero(expr) => expr.is_affine(),
+            ConstraintKind::NonNeg(expr) => expr.is_concave(),
+            ConstraintKind::Soc { t, x } => t.is_affine() && x.is_affine(),
         }
     }
 
     /// Get all expressions in this constraint.
-    pub fn expressions(&self) -> Vec<&Expr> {
-        match self {
-            Constraint::Zero(e) => vec![e.as_ref()],
-            Constraint::NonNeg(e) => vec![e.as_ref()],
-            Constraint::SOC { t, x } => vec![t.as_ref(), x.as_ref()],
+    pub(crate) fn expressions(&self) -> Vec<&Expr> {
+        match self.kind() {
+            ConstraintKind::Zero(e) => vec![e],
+            ConstraintKind::NonNeg(e) => vec![e],
+            ConstraintKind::Soc { t, x } => vec![t, x],
         }
     }
 
     /// Get all variable IDs in this constraint.
-    pub fn variables(&self) -> Vec<crate::expr::ExprId> {
+    pub fn variables(&self) -> Vec<ExprId> {
         let mut vars = Vec::new();
         for expr in self.expressions() {
             vars.extend(expr.variables());
@@ -113,35 +116,20 @@ impl Constraint {
     }
 }
 
-/// Extension trait for creating constraints from expressions.
-pub trait ConstraintExt {
-    /// Create equality constraint: `self == rhs`.
-    ///
-    /// The rhs can be any type that converts to Expr (f64, Vec, etc.).
-    fn eq<E: Into<Expr>>(&self, rhs: E) -> Constraint;
-
-    /// Create inequality constraint: `self <= rhs`.
-    ///
-    /// The rhs can be any type that converts to Expr (f64, Vec, etc.).
-    fn le<E: Into<Expr>>(&self, rhs: E) -> Constraint;
-
-    /// Create inequality constraint: `self >= rhs`.
-    ///
-    /// The rhs can be any type that converts to Expr (f64, Vec, etc.).
-    fn ge<E: Into<Expr>>(&self, rhs: E) -> Constraint;
-}
-
-impl ConstraintExt for Expr {
-    fn eq<E: Into<Expr>>(&self, rhs: E) -> Constraint {
-        Constraint::eq(self.clone(), rhs.into())
+impl Expr {
+    /// Create the equality constraint `self == rhs` with broadcasting.
+    pub fn eq(&self, rhs: impl Into<Expr>) -> Constraint {
+        Constraint::new(ConstraintKind::Zero(self - rhs.into()))
     }
 
-    fn le<E: Into<Expr>>(&self, rhs: E) -> Constraint {
-        Constraint::leq(self.clone(), rhs.into())
+    /// Create the inequality constraint `self <= rhs` with broadcasting.
+    pub fn le(&self, rhs: impl Into<Expr>) -> Constraint {
+        Constraint::new(ConstraintKind::NonNeg(rhs.into() - self))
     }
 
-    fn ge<E: Into<Expr>>(&self, rhs: E) -> Constraint {
-        Constraint::geq(self.clone(), rhs.into())
+    /// Create the inequality constraint `self >= rhs` with broadcasting.
+    pub fn ge(&self, rhs: impl Into<Expr>) -> Constraint {
+        Constraint::new(ConstraintKind::NonNeg(self - rhs.into()))
     }
 }
 
@@ -159,41 +147,14 @@ impl ConstraintExt for Expr {
 /// ```
 #[macro_export]
 macro_rules! constraint {
-    ($lhs:tt >= $rhs:tt) => {
-        $crate::constraints::ConstraintExt::ge(&$lhs, $rhs)
+    ($lhs:tt >= $rhs:expr) => {
+        $crate::Expr::ge(&$lhs, $rhs)
     };
-    ($lhs:tt <= $rhs:tt) => {
-        $crate::constraints::ConstraintExt::le(&$lhs, $rhs)
+    ($lhs:tt <= $rhs:expr) => {
+        $crate::Expr::le(&$lhs, $rhs)
     };
-    ($lhs:tt == $rhs:tt) => {
-        $crate::constraints::ConstraintExt::eq(&$lhs, $rhs)
-    };
-    (($($lhs:tt)+) >= $rhs:tt) => {
-        $crate::constraints::ConstraintExt::ge(&($($lhs)+), $rhs)
-    };
-    (($($lhs:tt)+) <= $rhs:tt) => {
-        $crate::constraints::ConstraintExt::le(&($($lhs)+), $rhs)
-    };
-    (($($lhs:tt)+) == $rhs:tt) => {
-        $crate::constraints::ConstraintExt::eq(&($($lhs)+), $rhs)
-    };
-    ($lhs:tt >= ($($rhs:tt)+)) => {
-        $crate::constraints::ConstraintExt::ge(&$lhs, ($($rhs)+))
-    };
-    ($lhs:tt <= ($($rhs:tt)+)) => {
-        $crate::constraints::ConstraintExt::le(&$lhs, ($($rhs)+))
-    };
-    ($lhs:tt == ($($rhs:tt)+)) => {
-        $crate::constraints::ConstraintExt::eq(&$lhs, ($($rhs)+))
-    };
-    (($($lhs:tt)+) >= ($($rhs:tt)+)) => {
-        $crate::constraints::ConstraintExt::ge(&($($lhs)+), ($($rhs)+))
-    };
-    (($($lhs:tt)+) <= ($($rhs:tt)+)) => {
-        $crate::constraints::ConstraintExt::le(&($($lhs)+), ($($rhs)+))
-    };
-    (($($lhs:tt)+) == ($($rhs:tt)+)) => {
-        $crate::constraints::ConstraintExt::eq(&($($lhs)+), ($($rhs)+))
+    ($lhs:tt == $rhs:expr) => {
+        $crate::Expr::eq(&$lhs, $rhs)
     };
 }
 
@@ -206,28 +167,20 @@ mod tests {
     fn test_equality_constraint() {
         let x = variable(5);
         let c = constant(1.0);
-        let constr = Constraint::eq(x, c);
+        let constr = x.eq(c);
 
         assert!(constr.is_dcp());
-        if let Constraint::Zero(_) = constr {
-            // OK
-        } else {
-            panic!("Expected Zero constraint");
-        }
+        assert!(matches!(constr.kind(), ConstraintKind::Zero(_)));
     }
 
     #[test]
     fn test_inequality_constraint() {
         let x = variable(5);
         let c = constant(0.0);
-        let constr = Constraint::geq(x, c);
+        let constr = x.ge(c);
 
         assert!(constr.is_dcp());
-        if let Constraint::NonNeg(_) = constr {
-            // OK
-        } else {
-            panic!("Expected NonNeg constraint");
-        }
+        assert!(matches!(constr.kind(), ConstraintKind::NonNeg(_)));
     }
 
     #[test]
@@ -243,16 +196,16 @@ mod tests {
     fn test_non_dcp_constraint() {
         let x = variable(5);
         // norm(x) >= 1 is NOT DCP (convex >= constant)
-        let norm_x = Expr::Norm2(Arc::new(x));
+        let norm_x = crate::norm2(&x);
         let c = constant(1.0);
-        let constr = Constraint::geq(norm_x, c);
+        let constr = norm_x.ge(c);
 
         // norm_x is convex, so norm_x - 1 is convex, not concave
         assert!(!constr.is_dcp());
     }
 
     #[test]
-    fn test_constraint_ext() {
+    fn test_constraint_methods() {
         let x = variable(5);
 
         let eq_constr = x.eq(1.0);
@@ -273,11 +226,7 @@ mod tests {
         assert!(constr.is_dcp());
 
         // Verify it's a NonNeg constraint
-        if let Constraint::NonNeg(_) = constr {
-            // OK
-        } else {
-            panic!("Expected NonNeg constraint");
-        }
+        assert!(matches!(constr.kind(), ConstraintKind::NonNeg(_)));
     }
 
     #[test]
