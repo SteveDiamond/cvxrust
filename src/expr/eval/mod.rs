@@ -67,32 +67,52 @@ fn eval_binary(
     op(av, &a.try_shape()?, bv, &b.try_shape()?)
 }
 
-// Keep long sums off the call stack without reassociating floating-point additions.
-fn eval_additions<E: Evaluable>(mut expr: &Expr, ctx: &E) -> crate::Result<Array> {
+// Keep arithmetic chains off the call stack without regrouping operations.
+fn eval_arithmetic<E: Evaluable>(mut expr: &Expr, ctx: &E) -> crate::Result<Array> {
+    type Binary = fn(Array, &Shape, Array, &Shape) -> crate::Result<Array>;
     enum Pending<'a> {
-        Right(&'a Expr),
-        Add(Array, Shape),
+        Right(&'a Expr, Binary),
+        Combine(Array, Shape, Binary),
+        Neg,
     }
 
     let mut pending = Vec::new();
     'visit: loop {
-        while let ExprKind::Add(left, right) = expr.kind() {
-            pending.push(Pending::Right(right));
-            expr = left;
+        match expr.kind() {
+            ExprKind::Add(left, right) => {
+                pending.push(Pending::Right(right, eval_add));
+                expr = left;
+                continue;
+            }
+            ExprKind::Mul(left, right) => {
+                pending.push(Pending::Right(right, eval_mul));
+                expr = left;
+                continue;
+            }
+            ExprKind::Neg(child) => {
+                pending.push(Pending::Neg);
+                expr = child;
+                continue;
+            }
+            _ => {}
         }
         let mut value = expr.value(ctx)?;
         let mut shape = expr.try_shape()?;
+        if matches!(value, Array::Sparse(_)) {
+            shape.validate_storage()?;
+        }
         while let Some(step) = pending.pop() {
             match step {
-                Pending::Right(right) => {
-                    pending.push(Pending::Add(value, shape));
+                Pending::Right(right, op) => {
+                    pending.push(Pending::Combine(value, shape, op));
                     expr = right;
                     continue 'visit;
                 }
-                Pending::Add(left, left_shape) => {
-                    value = eval_add(left, &left_shape, value, &shape)?;
+                Pending::Combine(left, left_shape, op) => {
+                    value = op(left, &left_shape, value, &shape)?;
                     shape = left_shape.try_broadcast(&shape)?;
                 }
+                Pending::Neg => value = eval_neg(value),
             }
         }
         return Ok(value);
@@ -155,8 +175,11 @@ impl Expr {
             check_shape(value, &v.shape)?;
             return Ok(value.clone());
         }
-        if matches!(self.kind(), ExprKind::Add(..)) {
-            return eval_additions(self, ctx);
+        if matches!(
+            self.kind(),
+            ExprKind::Add(..) | ExprKind::Mul(..) | ExprKind::Neg(_)
+        ) {
+            return eval_arithmetic(self, ctx);
         }
         self.validate_result_storage()?;
         self.eval_with(|child| child.value(ctx))
@@ -167,14 +190,14 @@ impl Expr {
         &self,
         mut evaluate: impl FnMut(&Expr) -> crate::Result<Array>,
     ) -> crate::Result<Array> {
-        let mut evaluate = |operand: &Expr| {
-            let value = evaluate(operand)?;
+        let check_operand = |value: Array| {
             // A slice or axis sum can hide an oversized input behind a small result.
             if matches!(value, Array::Sparse(_)) && constant::reduction_input(self).is_none() {
                 value.shape().validate_storage()?;
             }
             Ok(value)
         };
+        let mut evaluate = |operand: &Expr| evaluate(operand).and_then(check_operand);
         match self.kind() {
             ExprKind::Variable(_) => evaluate(self),
             ExprKind::Constant(c) => Ok(c.value.clone()),

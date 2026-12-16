@@ -684,7 +684,16 @@ fn sparse_reductions_use_only_stored_entries() -> Result<()> {
     let x = constant(matrix.clone());
     let y = variable((rows, 2));
     let ctx = TestCtx(HashMap::from([(y.id(), Array::Sparse(matrix))]));
-    for expr in [sum_axis(&x, 0), sum_axis(&y, 0), &x + &x, &y + &y] {
+    for expr in [
+        sum_axis(&x, 0),
+        sum_axis(&y, 0),
+        &x + &x,
+        &y + &y,
+        &x * &x,
+        &y * &x,
+        -&x,
+        -&y,
+    ] {
         assert!(matches!(expr.value(&ctx), Err(CvxError::InvalidProblem(_))));
         assert!(evaluate_constant(&expr).is_none());
     }
@@ -1160,6 +1169,19 @@ fn test_eval_long_addition_chain() -> Result<()> {
         let solution = problem.solve()?;
         assert_eq!(solution.status, SolveStatus::Optimal);
         assert!((solution.value.unwrap() - 400.0).abs() < 1e-6);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_eval_long_product_chain() -> Result<()> {
+    let (x, ctx) = make_var_scalar(2.0);
+    let expected = 2.0 * 0.99_f64.powi(400);
+    for product in [
+        (0..400).fold(x.clone(), |v, _| v * 0.99),
+        (0..400).fold(x, |v, _| 0.99 * v),
+    ] {
+        assert!((product.value(&ctx)?.as_scalar()? - expected).abs() < 1e-12);
     }
     Ok(())
 }
