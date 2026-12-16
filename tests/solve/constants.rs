@@ -31,12 +31,12 @@ fn assert_constant_solution(problem: &Problem, expected: f64) -> Solution {
 #[test]
 fn long_constant_bound_folds_before_solving() -> Result<()> {
     let x = variable(());
-    let bound = (0..810).fold(constant(0.0), |total, _| total + constant(1.0));
+    let bound = (0..2300).fold(constant(0.0), |total, _| total + constant(1.0));
     let solution = Problem::minimize(x.clone())
         .subject_to([x.ge(bound)])
         .solve()?;
     assert_eq!(solution.status, SolveStatus::Optimal);
-    assert_abs_diff_eq!(solution.value.unwrap(), 810.0, epsilon = 1e-5);
+    assert_abs_diff_eq!(solution.value.unwrap(), 2300.0, epsilon = 1e-5);
     Ok(())
 }
 

@@ -55,64 +55,77 @@ pub(crate) fn evaluate_for_canonicalization(expr: &Expr) -> Option<ConstantEvalu
 pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
     use ConstantEvaluation::{InvalidDomain, Value};
 
-    if matches!(expr.kind(), ExprKind::Power(_, p) if PowerKind::classify(*p).is_none()) {
-        return None;
+    enum Step<'a> {
+        Visit(&'a Expr),
+        Fold(&'a Expr, usize),
     }
-    expr.validate_result_storage().ok()?;
+    use Step::{Fold, Visit};
 
-    let children: Vec<&Expr> = match expr.kind() {
-        ExprKind::Variable(_) => return None,
-        ExprKind::Constant(c) => {
-            return all_entries(&c.value, f64::is_finite).then(|| Value(c.value.clone()));
-        }
-        ExprKind::Add(a, b)
-        | ExprKind::Mul(a, b)
-        | ExprKind::MatMul(a, b)
-        | ExprKind::QuadForm(a, b)
-        | ExprKind::QuadOverLin(a, b) => vec![a, b],
-        ExprKind::Neg(a)
-        | ExprKind::Promote(a, _)
-        | ExprKind::Sum(a, _)
-        | ExprKind::Reshape(a, _)
-        | ExprKind::Index(a, _)
-        | ExprKind::Transpose(a)
-        | ExprKind::Trace(a)
-        | ExprKind::Norm1(a)
-        | ExprKind::Norm2(a)
-        | ExprKind::NormInf(a)
-        | ExprKind::InducedNorm(a, _)
-        | ExprKind::Abs(a)
-        | ExprKind::Pos(a)
-        | ExprKind::NegPart(a)
-        | ExprKind::SumSquares(a)
-        | ExprKind::Exp(a)
-        | ExprKind::Log(a)
-        | ExprKind::Entropy(a)
-        | ExprKind::Power(a, _)
-        | ExprKind::Cumsum(a, _)
-        | ExprKind::Diag(a) => vec![a],
-        ExprKind::VStack(exprs)
-        | ExprKind::HStack(exprs)
-        | ExprKind::Maximum(exprs)
-        | ExprKind::Minimum(exprs) => exprs.iter().collect(),
-    };
-
-    let mut values = Vec::with_capacity(children.len());
-    let mut invalid = false;
-    for child in children {
-        // A later variable must prevent folding even after an invalid child.
-        match evaluate_constant(child)? {
-            Value(value) => values.push(value),
-            InvalidDomain => invalid = true,
+    // Keep pending operations on the heap. Fold in operand order so domain
+    // errors and nonfinite intermediate results retain their usual meaning.
+    let mut pending = vec![Visit(expr)];
+    let mut results = Vec::new();
+    while let Some(step) = pending.pop() {
+        let expr = match step {
+            Visit(expr) => expr,
+            Fold(expr, start) => {
+                let mut operands = Vec::with_capacity(results.len() - start);
+                let mut invalid = false;
+                for child in results.drain(start..) {
+                    match child {
+                        Value(value) => operands.push(value),
+                        InvalidDomain => invalid = true,
+                    }
+                }
+                let result = fold_node(expr, operands, invalid)?;
+                if matches!(&result, Value(value) if !all_entries(value, f64::is_finite)) {
+                    return None;
+                }
+                results.push(result);
+                continue;
+            }
+        };
+        expr.validate_result_storage().ok()?;
+        pending.push(Fold(expr, results.len()));
+        match expr.kind() {
+            ExprKind::Variable(_) => return None,
+            ExprKind::Power(_, p) if PowerKind::classify(*p).is_none() => return None,
+            ExprKind::Constant(_) => {}
+            ExprKind::Add(a, b)
+            | ExprKind::Mul(a, b)
+            | ExprKind::MatMul(a, b)
+            | ExprKind::QuadForm(a, b)
+            | ExprKind::QuadOverLin(a, b) => pending.extend([Visit(b), Visit(a)]),
+            ExprKind::Neg(a)
+            | ExprKind::Promote(a, _)
+            | ExprKind::Sum(a, _)
+            | ExprKind::Reshape(a, _)
+            | ExprKind::Index(a, _)
+            | ExprKind::Transpose(a)
+            | ExprKind::Trace(a)
+            | ExprKind::Norm1(a)
+            | ExprKind::Norm2(a)
+            | ExprKind::NormInf(a)
+            | ExprKind::InducedNorm(a, _)
+            | ExprKind::Abs(a)
+            | ExprKind::Pos(a)
+            | ExprKind::NegPart(a)
+            | ExprKind::SumSquares(a)
+            | ExprKind::Exp(a)
+            | ExprKind::Log(a)
+            | ExprKind::Entropy(a)
+            | ExprKind::Power(a, _)
+            | ExprKind::Cumsum(a, _)
+            | ExprKind::Diag(a) => pending.push(Visit(a)),
+            ExprKind::VStack(exprs)
+            | ExprKind::HStack(exprs)
+            | ExprKind::Maximum(exprs)
+            | ExprKind::Minimum(exprs) => pending.extend(exprs.iter().rev().map(Visit)),
         }
     }
-    fold_node(expr, values, invalid).filter(|result| match result {
-        Value(value) => all_entries(value, f64::is_finite),
-        InvalidDomain => true,
-    })
+    results.pop()
 }
 
-// Keep validation and arithmetic temporaries out of the recursive traversal.
 fn fold_node(expr: &Expr, mut values: Vec<Array>, invalid: bool) -> Option<ConstantEvaluation> {
     use ConstantEvaluation::{InvalidDomain, Value};
 
