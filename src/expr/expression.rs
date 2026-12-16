@@ -57,6 +57,7 @@ pub struct Expr(Arc<Node>);
 
 struct Node {
     id: ExprId,
+    has_variables: bool,
     // Present until the last owner releases the node.
     kind: Option<ExprKind>,
 }
@@ -219,10 +220,19 @@ impl fmt::Debug for Expr {
 
 impl Expr {
     pub(crate) fn new(kind: ExprKind) -> Self {
+        // Derive this once from immediate operands. Scanning every occurrence
+        // of a shared subtree can take exponential time.
+        let mut has_variables = matches!(kind, ExprKind::Variable(_));
+        kind.for_each_child_rev(|child| has_variables |= child.has_variables());
         Self(Arc::new(Node {
             id: ExprId::new(),
+            has_variables,
             kind: Some(kind),
         }))
+    }
+
+    pub(super) fn has_variables(&self) -> bool {
+        self.0.has_variables
     }
 
     pub(crate) fn kind(&self) -> &ExprKind {
@@ -245,6 +255,7 @@ impl Expr {
         edit(&mut data);
         Self(Arc::new(Node {
             id: self.id(),
+            has_variables: true,
             kind: Some(ExprKind::Variable(data)),
         }))
     }

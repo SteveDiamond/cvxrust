@@ -67,12 +67,7 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
 
     // Skip variable-dependent trees before checking storage. Checking each
     // matrix product's shape would otherwise revisit every nested product.
-    let mut has_variable = false;
-    expr.visit_if(&mut |node| {
-        has_variable |= node.is_variable();
-        !has_variable
-    });
-    if has_variable {
+    if expr.has_variables() {
         return None;
     }
 
@@ -174,7 +169,8 @@ fn all_entries(array: &Array, predicate: impl Fn(f64) -> bool) -> bool {
 mod tests {
     use super::{ConstantEvaluation, evaluate_constant};
     use crate::atoms::{
-        entropy, exp, index, log, matmul, power, quad_form, quad_over_lin, reshape, select, slice,
+        entropy, exp, hstack, index, log, matmul, power, quad_form, quad_over_lin, reshape, select,
+        slice, sum_squares,
     };
     use crate::expr::{Array, AxisIndex, Expr, VariableBuilder, constant};
 
@@ -290,6 +286,17 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn folding_stops_at_overflow_in_a_shared_expression() {
+        // Each layer doubles the number of paths to the same constant.
+        let expr = (0..35).fold(constant(2.0), |x, _| {
+            sum_squares(&hstack(vec![x.clone(), x]))
+        });
+        assert!(!expr.has_variables());
+        assert!(evaluate_constant(&expr).is_none());
+        assert!(expr.is_nonneg());
     }
 
     #[test]
