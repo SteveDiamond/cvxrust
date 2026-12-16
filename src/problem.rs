@@ -3,27 +3,19 @@ Copyright 2026 CVXRust Authors
 SPDX-License-Identifier: Apache-2.0
 */
 
-//! Problem definition and solving API.
-//!
-//! The `Problem` struct represents an optimization problem with:
-//! - An objective (minimize or maximize)
-//! - A set of constraints
-//!
-//! Use the builder pattern to construct problems:
-//! ```ignore
-//! let solution = Problem::minimize(objective)
-//!     .subject_to([constraint1, constraint2])
-//!     .solve()?;
-//! ```
+//! Modeling, validation, and compilation of optimization problems.
 
-use std::sync::Arc;
+mod compiled;
 
-use crate::canon::constraints::canonicalize_constraint;
-use crate::canon::{ConeConstraint, LinExpr, VariableDomains, canonicalize};
-use crate::constraints::Constraint;
+use std::collections::HashMap;
+
+use crate::constraints::{Constraint, ConstraintId, ConstraintKind};
 use crate::error::{CvxError, Result};
-use crate::expr::{Expr, ExprId, Shape};
-use crate::solver::{Settings, Solution, SolveStatus, solve, stuff_problem};
+use crate::expr::{Expr, ExprId, ExprKind, Shape};
+use crate::solver::{Settings, Solution, SolveStatus};
+
+pub use crate::solver::Cone;
+pub use compiled::CompiledProblem;
 
 /// Objective type for optimization problems.
 #[derive(Debug, Clone)]
@@ -51,13 +43,13 @@ impl Objective {
 /// An optimization problem.
 #[derive(Debug, Clone)]
 pub struct Problem {
-    /// The objective to optimize.
-    pub objective: Objective,
-    /// The constraints.
-    pub constraints: Vec<Constraint>,
+    objective: Objective,
+    constraints: Vec<Constraint>,
+    // A repeated handle has no unique position, even across subject_to calls.
+    positions: HashMap<ConstraintId, Option<usize>>,
 }
 
-type VariableShapes = std::collections::HashMap<ExprId, Shape>;
+type VariableShapes = HashMap<ExprId, Shape>;
 
 fn sorted_variables(shapes: VariableShapes) -> Vec<(ExprId, Shape)> {
     let mut variables: Vec<_> = shapes.into_iter().collect();
@@ -71,23 +63,53 @@ fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<
         if validation.is_err() {
             return;
         }
-        validation = match node {
-            Expr::Variable(v) => validate_shape(&v.shape, shapes.insert(v.id, v.shape.clone())),
-            Expr::Promote(_, shape) | Expr::Reshape(_, shape) => shape.validate_rank(),
-            Expr::Index(source, spec) => source
+        validation = match node.kind() {
+            ExprKind::Variable(v) => {
+                validate_shape(&v.shape, shapes.insert(node.id(), v.shape.clone()))
+            }
+            ExprKind::Constant(c) => validate_shape(&c.shape, None),
+            ExprKind::QuadOverLin(_, y) => validate_scalar(y, "quad_over_lin denominator"),
+            ExprKind::Promote(_, shape) | ExprKind::Reshape(_, shape) => {
+                validate_shape(shape, None)
+            }
+            ExprKind::Index(source, spec) => source
                 .try_shape()
                 .and_then(|shape| spec.validate_for(&shape)),
-            Expr::Sum(_, Some(_)) | Expr::VStack(_) | Expr::HStack(_) => {
-                node.try_shape().map(|_| ())
-            }
+            ExprKind::Sum(_, Some(_))
+            | ExprKind::VStack(_)
+            | ExprKind::HStack(_)
+            | ExprKind::Diag(_) => node
+                .try_shape()
+                .and_then(|shape| validate_shape(&shape, None)),
             _ => Ok(()),
         };
     });
     validation
 }
 
+fn validate_scalar(expr: &Expr, name: &str) -> Result<()> {
+    if expr.try_shape()?.is_scalar_like() {
+        Ok(())
+    } else {
+        Err(CvxError::InvalidProblem(format!(
+            "{name} must contain exactly one entry"
+        )))
+    }
+}
+
 fn validate_shape(shape: &Shape, previous: Option<Shape>) -> Result<()> {
     shape.validate_rank()?;
+    // A reduction of an empty matrix can still need one entry per row or column.
+    if shape
+        .rows()
+        .max(1)
+        .checked_mul(shape.cols().max(1))
+        .is_none_or(|size| std::alloc::Layout::array::<f64>(size).is_err())
+    {
+        return Err(CvxError::InvalidProblem(format!(
+            "Shape {shape} is too large to represent"
+        )));
+    }
     if let Some(previous) = previous {
         if (previous.rows(), previous.cols()) != (shape.rows(), shape.cols()) {
             return Err(CvxError::InvalidProblem(format!(
@@ -100,19 +122,54 @@ fn validate_shape(shape: &Shape, previous: Option<Shape>) -> Result<()> {
 
 impl Problem {
     /// Create a minimization problem.
-    pub fn minimize(expr: Expr) -> ProblemBuilder {
-        ProblemBuilder {
+    pub fn minimize(expr: Expr) -> Self {
+        Self {
             objective: Objective::Minimize(expr),
             constraints: Vec::new(),
+            positions: HashMap::new(),
         }
     }
 
     /// Create a maximization problem.
-    pub fn maximize(expr: Expr) -> ProblemBuilder {
-        ProblemBuilder {
+    pub fn maximize(expr: Expr) -> Self {
+        Self {
             objective: Objective::Maximize(expr),
             constraints: Vec::new(),
+            positions: HashMap::new(),
         }
+    }
+
+    /// Append explicit constraints, preserving their order.
+    ///
+    /// Repeating a constraint gives each occurrence its own ID, accessible
+    /// through [`Self::constraints`].
+    pub fn subject_to(mut self, constraints: impl IntoIterator<Item = Constraint>) -> Self {
+        for mut constraint in constraints {
+            if let Some(position) = self.positions.get_mut(&constraint.id()) {
+                // On the second occurrence, replace the first ID as well.
+                // Keep both new handles available for later use.
+                if let Some(first) = position.take() {
+                    let previous = &mut self.constraints[first];
+                    previous.assign_new_id();
+                    self.positions.insert(previous.id(), Some(first));
+                }
+                constraint.assign_new_id();
+            }
+            self.positions
+                .insert(constraint.id(), Some(self.constraints.len()));
+            self.constraints.push(constraint);
+        }
+        self
+    }
+
+    /// The original objective, including its optimization direction.
+    pub fn objective(&self) -> &Objective {
+        &self.objective
+    }
+
+    /// Explicit constraints in the order they were added.
+    pub fn constraints(&self) -> &[Constraint] {
+        &self.constraints
     }
 
     /// Check if this problem is DCP-compliant.
@@ -150,23 +207,59 @@ impl Problem {
         let mut shapes = VariableShapes::new();
         for expr in std::iter::once(self.objective.expr()).chain(self.constraint_expressions()) {
             expr.visit(&mut |node| {
-                if let Expr::Variable(v) = node {
-                    shapes.insert(v.id, v.shape.clone());
+                if let ExprKind::Variable(v) = node.kind() {
+                    shapes.insert(node.id(), v.shape.clone());
                 }
             });
         }
         sorted_variables(shapes)
     }
 
+    /// Check shapes and disciplined convex programming rules without solving.
+    ///
+    /// The objective must contain one entry. Expressions must be scalars,
+    /// vectors, or matrices. All occurrences of a variable must agree on
+    /// their row and column counts.
+    pub fn validate(&self) -> Result<()> {
+        self.validated_variables().map(|_| ())
+    }
+
+    fn validated_variables(&self) -> Result<Vec<(ExprId, Shape)>> {
+        let objective = self.objective.expr();
+        validate_scalar(objective, "Objective")?;
+        let mut shapes = VariableShapes::new();
+        check_and_collect_shapes(objective, &mut shapes)?;
+        for constraint in &self.constraints {
+            if let ConstraintKind::Soc { t, .. } = constraint.kind() {
+                validate_scalar(t, "Second-order cone bound")?;
+            }
+            for expr in constraint.expressions() {
+                check_and_collect_shapes(expr, &mut shapes)?;
+            }
+        }
+        if !self.is_dcp() {
+            return Err(CvxError::NotDcp(self.dcp_violation_message()));
+        }
+        Ok(sorted_variables(shapes))
+    }
+
+    /// Validate and convert to a conic minimization problem.
+    ///
+    /// The returned data can be inspected or solved repeatedly with different
+    /// settings. Variable sign declarations become elementwise bounds.
+    pub fn compile(&self) -> Result<CompiledProblem> {
+        CompiledProblem::new(self, self.validated_variables()?)
+    }
+
     /// Solve the problem with default settings.
     ///
-    /// See [`Self::solve_with`] for outcome and variable sign handling.
+    /// See [`Self::solve_with`] for outcome handling.
     ///
     /// ```
     /// use cvxrust::prelude::*;
     /// # fn main() -> cvxrust::Result<()> {
     /// let x = variable(());
-    /// let solution = Problem::minimize(x.clone()).constraint(x.ge(1.0)).solve()?;
+    /// let solution = Problem::minimize(x.clone()).subject_to([x.ge(1.0)]).solve()?;
     /// match solution.status {
     ///     SolveStatus::Optimal => println!("Objective: {}", solution.value.unwrap()),
     ///     status => println!("Optimization outcome: {status:?}"),
@@ -183,97 +276,13 @@ impl Problem {
     ///
     /// Returns optimal, infeasible, unbounded, and limit outcomes as `Ok`, including
     /// reduced-accuracy outcomes. Inspect [`Solution::status`] for the termination
-    /// reason. Expressions must be scalars, vectors, or matrices. Occurrences of
-    /// the same variable ID must have matching row and column counts. The
-    /// objective must contain exactly one entry. Validation, solver, and
-    /// objective evaluation errors return `Err`.
+    /// reason. Validation, solver setup, and objective evaluation errors
+    /// return `Err`. A failed solver run returns [`CvxError::SolverTerminated`].
     ///
-    /// With a returned iterate, [`Solution::value`] contains the original objective
-    /// evaluated there, including any `NaN` or infinity produced by evaluation.
-    ///
-    /// Sign declarations on variables referenced by the objective or constraints
-    /// are enforced elementwise. Clones with the same variable ID contribute all
-    /// their declared bounds: an unrestricted clone does not remove a bound, and
-    /// opposite signs require the variable to be zero. Unused clones have no effect.
-    /// Bound tracking is independent for each solve.
+    /// [`Solution::value`] contains the original objective evaluated at the
+    /// returned iterate, including any `NaN` or infinity produced by evaluation.
     pub fn solve_with(&self, settings: Settings) -> Result<Solution> {
-        let objective = self.objective.expr();
-        if !objective.try_shape()?.is_scalar_like() {
-            return Err(CvxError::InvalidProblem(
-                "Objective must contain exactly one entry".into(),
-            ));
-        }
-
-        let mut shapes = VariableShapes::new();
-        check_and_collect_shapes(objective, &mut shapes)?;
-        for expr in self.constraint_expressions() {
-            check_and_collect_shapes(expr, &mut shapes)?;
-        }
-        let mut all_vars = sorted_variables(shapes);
-
-        // Check DCP compliance
-        if !self.is_dcp() {
-            return Err(CvxError::NotDcp(self.dcp_violation_message()));
-        }
-
-        // Convert maximize to minimize
-        let obj_expr = match &self.objective {
-            Objective::Minimize(e) => e.clone(),
-            Objective::Maximize(e) => Expr::Neg(Arc::new(e.clone())),
-        };
-
-        // Canonicalize objective
-        let mut domains = VariableDomains::default();
-        let obj_canon = canonicalize(&obj_expr, true, &mut domains);
-        let obj_quad = obj_canon.expr.into_quadratic();
-
-        // Add auxiliary variables from objective canonicalization
-        all_vars.extend(obj_canon.aux_vars);
-
-        // Canonicalize constraints
-        let mut all_cone_constraints: Vec<ConeConstraint> = obj_canon.constraints;
-        let mut constraint_indices = Vec::with_capacity(self.constraints.len());
-
-        for constraint in &self.constraints {
-            let canon_result = canonicalize_constraint(constraint, &mut domains);
-            // The first cone represents the user constraint; the rest are auxiliary.
-            constraint_indices.push(all_cone_constraints.len());
-            // Add the cone constraints
-            all_cone_constraints.extend(canon_result.cone_constraints);
-            // Add auxiliary variables from constraint canonicalization
-            all_vars.extend(canon_result.aux_vars);
-        }
-
-        // Clarabel requires at least one variable. A fixed auxiliary scalar keeps
-        // constant objectives and cone feasibility checks in the same solve path.
-        let fixed_var = if all_vars.iter().all(|(_, shape)| shape.size() == 0) {
-            let id = ExprId::new();
-            let shape = Shape::scalar();
-            all_vars.push((id, shape.clone()));
-            all_cone_constraints.push(ConeConstraint::Zero {
-                a: LinExpr::variable(id, shape),
-            });
-            Some(id)
-        } else {
-            None
-        };
-
-        // Stuff the problem
-        let stuffed = stuff_problem(&obj_quad, &all_cone_constraints, &all_vars);
-
-        // Solve
-        let mut solution = solve(&stuffed, &settings);
-        if let (Some(id), Some(primal)) = (fixed_var, solution.primal.as_mut()) {
-            primal.remove(&id);
-        }
-        solution.constraint_rows = Some(
-            constraint_indices
-                .into_iter()
-                .map(|idx| stuffed.constraint_rows[idx].clone())
-                .collect(),
-        );
-
-        finish_solution(solution, &self.objective)
+        self.compile()?.solve_with(settings)
     }
 
     /// Get a message describing why the problem is not DCP.
@@ -310,7 +319,7 @@ impl Problem {
     }
 }
 
-/// Evaluate the original objective and distinguish outcomes from solver failures.
+/// Recover the original objective, including its optimization direction.
 fn finish_solution(mut solution: Solution, objective: &Objective) -> Result<Solution> {
     match solution.status {
         SolveStatus::Optimal
@@ -338,58 +347,6 @@ fn finish_solution(mut solution: Solution, objective: &Objective) -> Result<Solu
             }
             Ok(solution)
         }
-        SolveStatus::NumericalError => Err(CvxError::NumericalError(
-            "Solver encountered numerical difficulties (NumericalError)".into(),
-        )),
-        SolveStatus::InsufficientProgress => Err(CvxError::SolverError(
-            "Solver terminated due to insufficient progress (InsufficientProgress)".into(),
-        )),
-        SolveStatus::CallbackTerminated => Err(CvxError::SolverError(
-            "Solver terminated by a callback (CallbackTerminated)".into(),
-        )),
-        SolveStatus::Unsolved => Err(CvxError::SolverError(
-            "Solver has not run (Unsolved)".into(),
-        )),
-        SolveStatus::Unknown => Err(CvxError::SolverError("Unknown solver status".into())),
-    }
-}
-
-/// Builder for constructing problems.
-#[derive(Debug, Clone)]
-pub struct ProblemBuilder {
-    objective: Objective,
-    constraints: Vec<Constraint>,
-}
-
-impl ProblemBuilder {
-    /// Add constraints to the problem.
-    pub fn subject_to(mut self, constraints: impl IntoIterator<Item = Constraint>) -> Self {
-        self.constraints.extend(constraints);
-        self
-    }
-
-    /// Add a single constraint.
-    pub fn constraint(mut self, c: Constraint) -> Self {
-        self.constraints.push(c);
-        self
-    }
-
-    /// Build the problem.
-    pub fn build(self) -> Problem {
-        Problem {
-            objective: self.objective,
-            constraints: self.constraints,
-        }
-    }
-
-    /// Build and solve with default settings; see [`Problem::solve`].
-    pub fn solve(self) -> Result<Solution> {
-        self.build().solve()
-    }
-
-    /// Build and solve with custom settings; see [`Problem::solve_with`].
-    pub fn solve_with(self, settings: Settings) -> Result<Solution> {
-        self.build().solve_with(settings)
     }
 }
 
@@ -397,8 +354,7 @@ impl ProblemBuilder {
 mod tests {
     use super::*;
     use crate::atoms::{log, norm2, sum};
-    use crate::constraints::ConstraintExt;
-    use crate::expr::{Array, VariableData, constant, constant_vec, variable};
+    use crate::expr::{Array, constant, variable};
     use crate::solver::SolveStatus;
 
     fn solution_fixture(status: SolveStatus, value: Option<f64>) -> Solution {
@@ -406,8 +362,9 @@ mod tests {
             status,
             value,
             primal: None,
-            dual: None,
-            constraint_rows: Some(Vec::new()),
+            dual: Default::default(),
+            raw_dual: None,
+            compilation: None,
             solve_time: 0.25,
             iterations: 7,
         }
@@ -433,10 +390,10 @@ mod tests {
                 let expected = if negate { -value } else { value };
                 assert_eq!(result.value, Some(expected));
                 assert!(result.primal.is_none());
-                assert!(result.dual.is_none());
+                assert!(result.dual.is_empty());
+                assert!(result.raw_dual.is_none());
                 assert_eq!(result.iterations, 7);
                 assert!((result.solve_time - 0.25).abs() < 1e-12);
-                assert_eq!(result.constraint_rows, Some(Vec::new()));
             }
         }
     }
@@ -444,7 +401,7 @@ mod tests {
     #[test]
     fn test_finish_solution_evaluates_original_objective() -> Result<()> {
         let x = variable(());
-        let id = x.variable_id().unwrap();
+        let id = x.id();
         for status in [
             SolveStatus::Optimal,
             SolveStatus::OptimalInaccurate,
@@ -463,14 +420,24 @@ mod tests {
             ] {
                 let mut solution = solution_fixture(status, Some(99.0));
                 solution.primal = Some([(id, Array::Scalar(3.0))].into());
-                solution.dual = Some(vec![0.5, 1.5]);
-                solution.constraint_rows = Some(vec![0..1, 1..2]);
+                let constraints = [x.ge(0.0), x.le(4.0)];
+                solution.raw_dual = Some(vec![0.5, 1.5]);
+                solution.dual = [
+                    (constraints[0].id(), Array::Scalar(0.5)),
+                    (constraints[1].id(), Array::Scalar(1.5)),
+                ]
+                .into();
                 let result = finish_solution(solution, &objective)?;
                 assert_eq!(result.status, status);
                 assert!((result.value.unwrap() - expected).abs() < 1e-12);
                 assert!((x.value(&result)?.as_scalar()? - 3.0).abs() < 1e-12);
-                assert!((result.constraint_dual(0).unwrap() - 0.5).abs() < 1e-12);
-                assert!((result.constraint_dual(1).unwrap() - 1.5).abs() < 1e-12);
+                assert!(
+                    (result.dual(constraints[0].id()).unwrap().as_scalar()? - 0.5).abs() < 1e-12
+                );
+                assert!(
+                    (result.dual(constraints[1].id()).unwrap().as_scalar()? - 1.5).abs() < 1e-12
+                );
+                assert_eq!(result.raw_dual, Some(vec![0.5, 1.5]));
                 assert_eq!(result.iterations, 7);
                 assert!((result.solve_time - 0.25).abs() < 1e-12);
             }
@@ -481,7 +448,7 @@ mod tests {
     #[test]
     fn test_finish_solution_preserves_nonfinite_evaluation() -> Result<()> {
         let x = variable(());
-        let id = x.variable_id().unwrap();
+        let id = x.id();
         for status in [
             SolveStatus::Optimal,
             SolveStatus::OptimalInaccurate,
@@ -512,7 +479,7 @@ mod tests {
     #[test]
     fn test_finish_solution_propagates_evaluation_errors() {
         let x = variable(());
-        let id = x.variable_id().unwrap();
+        let id = x.id();
         let objective = Objective::Minimize(x);
         for status in [
             SolveStatus::Optimal,
@@ -531,7 +498,7 @@ mod tests {
             }
 
             let mut solution = solution_fixture(status, Some(99.0));
-            solution.primal = Some([(id, Array::from_vec(vec![1.0, 2.0]))].into());
+            solution.primal = Some([(id, Array::from(vec![1.0, 2.0]))].into());
             assert!(matches!(
                 finish_solution(solution, &objective),
                 Err(CvxError::InvalidProblem(_))
@@ -541,7 +508,7 @@ mod tests {
 
     #[test]
     fn test_finish_solution_rejects_non_scalar_objective_value() -> Result<()> {
-        let objective = Objective::Minimize(constant_vec(vec![1.0, 2.0]));
+        let objective = Objective::Minimize(constant(vec![1.0, 2.0]));
         for status in [
             SolveStatus::Optimal,
             SolveStatus::OptimalInaccurate,
@@ -559,108 +526,121 @@ mod tests {
     }
 
     #[test]
-    fn test_finish_solution_reports_solver_failure_reasons() {
-        for status in [
-            SolveStatus::NumericalError,
-            SolveStatus::InsufficientProgress,
-            SolveStatus::CallbackTerminated,
-            SolveStatus::Unsolved,
-            SolveStatus::Unknown,
-        ] {
-            let error = finish_solution(
-                solution_fixture(status, None),
-                &Objective::Minimize(variable(())),
-            )
-            .unwrap_err();
-            let message = match (status, error) {
-                (SolveStatus::NumericalError, CvxError::NumericalError(message)) => message,
-                (
-                    SolveStatus::InsufficientProgress
-                    | SolveStatus::CallbackTerminated
-                    | SolveStatus::Unsolved
-                    | SolveStatus::Unknown,
-                    CvxError::SolverError(message),
-                ) => message,
-                (_, other) => panic!("wrong error category for {status:?}: {other:?}"),
-            };
-            // The backend termination reason must survive the high-level error.
-            assert!(message.contains(&format!("{status:?}")), "{message}");
-        }
-    }
-
-    #[test]
-    fn test_problem_builder() {
+    fn test_problem_without_constraints() {
         let x = variable(5);
-        let problem = Problem::minimize(sum(&x)).build();
+        let problem = Problem::minimize(sum(&x));
         assert!(problem.is_dcp());
+        assert!(problem.constraints().is_empty());
     }
 
     #[test]
     fn test_variable_shapes_retain_last_occurrence_in_problem_order() {
-        let Expr::Variable(x) = variable(2) else {
-            unreachable!()
-        };
+        let x = variable(2);
         let y = variable(3);
-        let x_id = x.id;
-        let y_id = y.variable_id().unwrap();
-        let with_shape = |shape| Expr::Variable(VariableData { shape, ..x.clone() });
-        let objective = Expr::VStack(vec![
-            Arc::new(y),
-            Arc::new(with_shape(Shape::vector(4))),
-            Arc::new(with_shape(Shape::vector(5))),
+        let x_id = x.id();
+        let y_id = y.id();
+        let with_shape = |shape| x.with_variable_data(|v| v.shape = shape);
+        let objective = crate::atoms::vstack(vec![
+            y,
+            with_shape(Shape::vector(4)),
+            with_shape(Shape::vector(5)),
         ]);
-        let mut problem = Problem::minimize(sum(&objective)).build();
+        let problem = Problem::minimize(sum(&objective));
         assert_eq!(
             problem.variable_shapes(),
             vec![(x_id, Shape::vector(5)), (y_id, Shape::vector(3))]
         );
 
-        problem
-            .constraints
-            .push(Constraint::Zero(Arc::new(with_shape(Shape::vector(6)))));
+        let problem = problem.subject_to([with_shape(Shape::vector(6)).eq(0.0)]);
         assert_eq!(
             problem.variable_shapes(),
             vec![(x_id, Shape::vector(6)), (y_id, Shape::vector(3))]
         );
 
-        problem.constraints.push(Constraint::soc(
+        let problem = problem.subject_to([Constraint::soc(
             with_shape(Shape::scalar()),
             with_shape(Shape::vector(7)),
-        ));
+        )]);
         assert_eq!(
             problem.variable_shapes(),
             vec![(x_id, Shape::vector(7)), (y_id, Shape::vector(3))]
         );
         assert_eq!(problem.variables(), vec![x_id, y_id]);
+        assert!(matches!(
+            problem.validate(),
+            Err(CvxError::InvalidProblem(_))
+        ));
+    }
+
+    #[test]
+    fn test_reductions_reject_unrepresentable_variable_shapes() {
+        for x in [
+            variable(usize::MAX),
+            variable((usize::MAX, 2)),
+            crate::sum_axis(&variable((usize::MAX, 0)), 1),
+            crate::sum_axis(&variable((0, usize::MAX)), 0),
+            crate::diag(&variable(1usize << (usize::BITS / 2))),
+        ] {
+            let problem = Problem::minimize(sum(&x));
+            assert!(matches!(
+                problem.validate(),
+                Err(CvxError::InvalidProblem(_))
+            ));
+            assert!(matches!(
+                problem.compile(),
+                Err(CvxError::InvalidProblem(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_validate_rejects_non_scalar_cone_arguments() {
+        let x = variable(3);
+        for bound in [variable(0), variable(2), variable((2, 1))] {
+            for problem in [
+                Problem::minimize(crate::atoms::quad_over_lin(&x, &bound)),
+                Problem::minimize(sum(&x)).subject_to([Constraint::soc(bound, x.clone())]),
+            ] {
+                assert!(matches!(
+                    problem.validate(),
+                    Err(CvxError::InvalidProblem(_))
+                ));
+                assert!(matches!(
+                    problem.compile(),
+                    Err(CvxError::InvalidProblem(_))
+                ));
+                assert!(matches!(problem.solve(), Err(CvxError::InvalidProblem(_))));
+            }
+        }
     }
 
     #[test]
     fn test_minimize_convex_is_dcp() {
         let x = variable(5);
-        let problem = Problem::minimize(norm2(&x)).build();
+        let problem = Problem::minimize(norm2(&x));
         assert!(problem.is_dcp());
     }
 
     #[test]
     fn test_maximize_convex_not_dcp() {
         let x = variable(5);
-        let problem = Problem::maximize(norm2(&x)).build();
+        let problem = Problem::maximize(norm2(&x));
         assert!(!problem.is_dcp());
     }
 
     #[test]
     fn test_minimize_concave_not_dcp() {
         let x = variable(5);
-        let neg_norm = Expr::Neg(Arc::new(norm2(&x)));
-        let problem = Problem::minimize(neg_norm).build();
+        let neg_norm = -norm2(&x);
+        let problem = Problem::minimize(neg_norm);
         assert!(!problem.is_dcp());
     }
 
     #[test]
     fn test_maximize_concave_is_dcp() {
         let x = variable(5);
-        let neg_norm = Expr::Neg(Arc::new(norm2(&x)));
-        let problem = Problem::maximize(neg_norm).build();
+        let neg_norm = -norm2(&x);
+        let problem = Problem::maximize(neg_norm);
         assert!(problem.is_dcp());
     }
 
@@ -668,7 +648,7 @@ mod tests {
     fn test_problem_with_constraints() {
         let x = variable(5);
         let c = constant(1.0);
-        let problem = Problem::minimize(sum(&x)).subject_to([x.ge(c)]).build();
+        let problem = Problem::minimize(sum(&x)).subject_to([x.ge(c)]);
         assert!(problem.is_dcp());
     }
 
