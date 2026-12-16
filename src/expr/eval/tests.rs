@@ -641,7 +641,7 @@ fn test_eval_singleton_norm_inf_preserves_nan() -> Result<()> {
 }
 
 #[test]
-fn sparse_matrix_norms_sum_only_stored_entries() -> Result<()> {
+fn sparse_reductions_use_only_stored_entries() -> Result<()> {
     let rows = isize::MAX as usize / size_of::<f64>();
     let matrix = nalgebra_sparse::CscMatrix::try_from_csc_data(
         rows,
@@ -654,17 +654,35 @@ fn sparse_matrix_norms_sum_only_stored_entries() -> Result<()> {
     let x = constant(matrix.clone());
     let y = variable((rows, 2));
     let ctx = TestCtx(HashMap::from([(y.id(), Array::Sparse(matrix))]));
-    for (p, expected) in [(1.0, 7.0), (f64::INFINITY, 9.0)] {
-        let expr = norm(&x, p);
+    for (expr, bound, expected) in [
+        (norm(&x, 1.0), norm(&y, 1.0), 7.0),
+        (norm(&x, f64::INFINITY), norm(&y, f64::INFINITY), 9.0),
+        (sum(&x), sum(&y), -4.0),
+        (sum_squares(&x), sum_squares(&y), 50.0),
+        (
+            quad_over_lin(&x, &constant(2.0)),
+            quad_over_lin(&y, &constant(2.0)),
+            25.0,
+        ),
+    ] {
         assert!((expr.value(&ctx)?.as_scalar()? - expected).abs() < 1e-12);
-        assert!((norm(&y, p).value(&ctx)?.as_scalar()? - expected).abs() < 1e-12);
+        assert!((bound.value(&ctx)?.as_scalar()? - expected).abs() < 1e-12);
         let Some(ConstantEvaluation::Value(folded)) = evaluate_constant(&expr) else {
-            panic!("expected a finite matrix norm");
+            panic!("expected a finite scalar reduction");
         };
         assert!((folded.as_scalar()? - expected).abs() < 1e-12);
         let compiled = Problem::minimize(expr).compile()?;
         assert!((compiled.objective_offset() - expected).abs() < 1e-12);
+        let solution = compiled.solve()?;
+        assert_eq!(solution.status, SolveStatus::Optimal);
+        assert!((solution.value.unwrap() - expected).abs() < 1e-12);
     }
+    // A variable denominator requires a dense cone formulation.
+    let problem = Problem::minimize(quad_over_lin(&x, &variable(())));
+    assert!(matches!(
+        problem.validate(),
+        Err(CvxError::InvalidProblem(_))
+    ));
     Ok(())
 }
 

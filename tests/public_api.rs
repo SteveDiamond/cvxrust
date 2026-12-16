@@ -85,6 +85,26 @@ fn sparse_norms_reject_nonfinite_totals_before_assembly() {
 }
 
 #[test]
+fn sparse_quadratic_ratio_preserves_the_denominator() -> Result<()> {
+    let x = constant(CscMatrix::identity(2));
+    let y = variable(());
+    let problem = Problem::minimize(quad_over_lin(&x, &y)).subject_to([y.le(2.0)]);
+    let compiled = problem.compile()?;
+    assert!(compiled.variable_columns(y.id()).is_some());
+    let solution = compiled.solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    assert_abs_diff_eq!(y.value(&solution)?.as_scalar()?, 2.0, epsilon = 1e-6);
+    assert_abs_diff_eq!(solution.value.unwrap(), 1.0, epsilon = 1e-6);
+
+    let malformed = Problem::minimize(quad_over_lin(&x, &ones(2)));
+    assert!(matches!(
+        malformed.validate(),
+        Err(CvxError::InvalidProblem(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn vector_rank_survives_when_constant_folding_is_unavailable() -> Result<()> {
     for excluded in [f64::INFINITY, f64::NAN] {
         let diagonal = diag(&constant(vec![excluded, 2.0]));

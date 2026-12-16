@@ -68,19 +68,17 @@ fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<
             return false;
         }
         validation = match node.kind() {
-            // Sparse literal norms fold to scalars without any dense matrix.
-            // A nonfinite result must not fall back to a dense cone formulation.
+            // These scalar reductions operate directly on stored entries.
             ExprKind::Norm1(x)
             | ExprKind::Norm2(x)
             | ExprKind::NormInf(x)
             | ExprKind::MatrixNorm(x, _)
+            | ExprKind::Sum(x, None)
+            | ExprKind::SumSquares(x)
+            | ExprKind::QuadOverLin(x, _)
                 if matches!(x.constant_value(), Some(Array::Sparse(_))) =>
             {
-                if evaluate_constant(node).is_none() {
-                    validation = Err(CvxError::InvalidProblem(
-                        "A sparse matrix norm is nonfinite".into(),
-                    ));
-                }
+                validation = validate_sparse_reduction(node, shapes);
                 return false;
             }
             ExprKind::Variable(v) => {
@@ -102,6 +100,24 @@ fn check_and_collect_shapes(expr: &Expr, shapes: &mut VariableShapes) -> Result<
         validation.is_ok()
     });
     validation
+}
+
+fn validate_sparse_reduction(expr: &Expr, shapes: &mut VariableShapes) -> Result<()> {
+    if let ExprKind::QuadOverLin(x, y) = expr.kind() {
+        validate_scalar(y, "quad_over_lin denominator")?;
+        check_and_collect_shapes(y, shapes)?;
+        // A variable denominator requires a dense cone formulation.
+        if evaluate_constant(y).is_none() {
+            return x.try_shape()?.validate_storage();
+        }
+    }
+    // A nonfinite result must not fall back to dense canonicalization.
+    if evaluate_constant(expr).is_none() {
+        return Err(CvxError::InvalidProblem(
+            "A sparse reduction produced a nonfinite value".into(),
+        ));
+    }
+    Ok(())
 }
 
 // Check the product before DCP analysis can fold its operands or their domains.
