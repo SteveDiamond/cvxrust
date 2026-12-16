@@ -109,6 +109,21 @@ fn quadratic_ratios_reject_known_nonpositive_denominators() {
 }
 
 #[test]
+fn quadratic_ratios_respect_the_sign_of_a_variable_denominator() -> Result<()> {
+    let x = variable(());
+    let nonpositive = -norm_inf(&abs(&x));
+    let ratio = quad_over_lin(&x, &nonpositive);
+    assert_infeasible(Problem::minimize(ratio.clone()));
+    assert_infeasible(Problem::minimize(constant(1.0)).subject_to([ratio.le(1.0)]));
+
+    let shifted = nonpositive + constant(1.0);
+    let solution = Problem::minimize(quad_over_lin(&x, &shifted)).solve()?;
+    assert_eq!(solution.status, SolveStatus::Optimal);
+    assert_abs_diff_eq!(solution.value.unwrap(), 0.0, epsilon = 1e-7);
+    Ok(())
+}
+
+#[test]
 fn exact_vector_norms_preserve_the_square_root_domain() {
     let k = 12_345.0;
     let m = 15_000_001.0;

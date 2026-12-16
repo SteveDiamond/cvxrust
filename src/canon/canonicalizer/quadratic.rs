@@ -143,9 +143,13 @@ impl CanonContext<'_> {
         let cx = self.canonicalize_expr(x, false).as_linear().clone();
         let cx = self.flatten_lin(&cx);
         let cy = self.canonicalize_expr(y, false).as_linear().clone();
-        // The closed cone admits x = 0 at y = 0. Enforce the strict domain
-        // for known denominators even when the numerator contains variables.
-        if cy.is_constant() && cy.constant[(0, 0)] <= 0.0 {
+        // The closed cone admits x = 0 at y = 0, even when y can never be positive.
+        let nonpositive = if cy.is_constant() {
+            cy.constant[(0, 0)] <= 0.0
+        } else {
+            y.is_nonpos()
+        };
+        if nonpositive {
             self.constraints.push(ConeConstraint::Zero {
                 a: LinExpr::scalar(1.0),
             });
