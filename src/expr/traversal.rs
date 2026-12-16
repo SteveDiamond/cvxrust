@@ -13,26 +13,17 @@ impl Expr {
     /// Shared subexpressions and clones with the same ID are visited repeatedly
     /// so callers can observe all occurrence-specific metadata.
     pub(crate) fn visit(&self, on_node: &mut impl FnMut(&Expr)) {
-        self.visit_if(&mut |node| {
-            on_node(node);
-            true
-        });
-    }
-
-    /// Visit each node in preorder, skipping its children when the callback returns false.
-    pub(crate) fn visit_if(&self, descend: &mut impl FnMut(&Expr) -> bool) {
         let mut pending = vec![self];
         while let Some(node) = pending.pop() {
-            if descend(node) {
-                node.kind().for_each_child_rev(|child| pending.push(child));
-            }
+            on_node(node);
+            node.kind().for_each_child_rev(|child| pending.push(child));
         }
     }
 }
 
 impl ExprKind {
     // Push children in reverse so a stack processes operands from left to right.
-    pub(super) fn for_each_child_rev<'a>(&'a self, mut visit: impl FnMut(&'a Expr)) {
+    pub(crate) fn for_each_child_rev<'a>(&'a self, mut visit: impl FnMut(&'a Expr)) {
         match self {
             ExprKind::Variable(_) | ExprKind::Constant(_) => {}
 

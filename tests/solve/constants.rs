@@ -7,6 +7,7 @@ use super::assert_infeasible;
 use approx::assert_abs_diff_eq;
 use cvxrust::prelude::*;
 use nalgebra::DMatrix;
+use nalgebra_sparse::CscMatrix;
 
 fn assert_constant_solution(problem: &Problem, expected: f64) -> Solution {
     assert!(problem.variables().is_empty());
@@ -51,6 +52,25 @@ fn folded_constraint_checks_deep_denominators_without_recursion() -> Result<()> 
     assert_eq!(solution.status, SolveStatus::Optimal);
     assert_abs_diff_eq!(solution.value.unwrap(), 2.0, epsilon = 1e-7);
     assert_abs_diff_eq!(y.value(&solution)?.as_scalar()?, 2.0, epsilon = 1e-12);
+    Ok(())
+}
+
+#[test]
+fn nested_sparse_ratios_validate_without_recursion() -> Result<()> {
+    let rows = isize::MAX as usize / size_of::<f64>();
+    let oversized =
+        CscMatrix::try_from_csc_data(rows, 2, vec![0, 1, 1], vec![0], vec![1.0]).unwrap();
+    for matrix in [CscMatrix::identity(1), oversized] {
+        let one = constant(matrix);
+        let bound = (0..2000).fold(constant(1.0), |y, _| quad_over_lin(&one, &y));
+        let x = variable(());
+        let compiled = Problem::minimize(x.clone())
+            .subject_to([x.ge(bound)])
+            .compile()?;
+        let solution = compiled.solve()?;
+        assert_eq!(solution.status, SolveStatus::Optimal);
+        assert_abs_diff_eq!(solution.value.unwrap(), 1.0, epsilon = 1e-7);
+    }
     Ok(())
 }
 
@@ -179,11 +199,7 @@ fn quadratic_ratios_check_denominators_before_semidefinite_correction() -> Resul
     ));
     let y = constant(1.0) + quad_form(&constant(vec![0.0, 2.0_f64.powi(27)]), &p);
     let x = variable(());
-    for numerator in [
-        x.clone(),
-        constant(1.0),
-        constant(nalgebra_sparse::CscMatrix::identity(2)),
-    ] {
+    for numerator in [x.clone(), constant(1.0), constant(CscMatrix::identity(2))] {
         let ratio = quad_over_lin(&numerator, &y);
         for problem in [
             Problem::minimize(ratio.clone()).subject_to([x.eq(1.0)]),

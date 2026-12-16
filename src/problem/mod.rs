@@ -68,50 +68,57 @@ fn sorted_variables(shapes: VariableShapes) -> Vec<(ExprId, Shape)> {
 }
 
 fn validate_expression(expr: &Expr, model: &mut ModelData) -> Result<()> {
-    let mut validation = Ok(());
-    expr.visit_if(&mut |node| {
-        if validation.is_err() {
-            return false;
-        }
-        if let ExprKind::QuadOverLin(_, y) = node.kind() {
-            // Capture the original expression before constant folding can
-            // replace the entire ratio or correct a nearly semidefinite form.
-            if !y.is_constant() {
-                model
-                    .positive_denominators
-                    .entry(y.id())
-                    .or_insert_with(|| y.clone());
-            }
-        }
-        if sparse_reduction_input(node).is_some() {
-            validation = validate_sparse_reduction(node, model);
-            return false;
-        }
-        validation = match node.kind() {
+    let mut pending = vec![(expr, false)];
+    let mut required_folds = Vec::new();
+    while let Some((node, inside_fold)) = pending.pop() {
+        match node.kind() {
             ExprKind::Variable(v) => {
-                validate_variable_shape(&v.shape, model.shapes.insert(node.id(), v.shape.clone()))
+                validate_variable_shape(&v.shape, model.shapes.insert(node.id(), v.shape.clone()))?;
             }
-            ExprKind::Constant(c) => c.shape.validate_storage(),
-            ExprKind::MatMul(a, b) => validate_matmul(a, b),
-            ExprKind::QuadOverLin(_, y) => validate_scalar(y, "quad_over_lin denominator"),
-            ExprKind::Promote(_, shape) | ExprKind::Reshape(_, shape) => shape.validate_storage(),
-            ExprKind::Index(source, spec) => source
-                .try_shape()
-                .and_then(|shape| spec.validate_for(&shape)),
-            _ => node.validate_result_storage(),
-        };
-        validation.is_ok()
-    });
-    validation
-}
+            ExprKind::Constant(c) => c.shape.validate_storage()?,
+            ExprKind::MatMul(a, b) => validate_matmul(a, b)?,
+            ExprKind::QuadOverLin(_, y) => {
+                validate_scalar(y, "quad_over_lin denominator")?;
+                // Capture the original expression before constant folding can
+                // replace the entire ratio or correct a nearly semidefinite form.
+                if !y.is_constant() {
+                    model
+                        .positive_denominators
+                        .entry(y.id())
+                        .or_insert_with(|| y.clone());
+                }
+            }
+            ExprKind::Promote(_, shape) | ExprKind::Reshape(_, shape) => {
+                shape.validate_storage()?
+            }
+            ExprKind::Index(source, spec) => spec.validate_for(&source.try_shape()?)?,
+            _ => node.validate_result_storage()?,
+        }
 
-fn validate_sparse_reduction(expr: &Expr, model: &mut ModelData) -> Result<()> {
-    if let ExprKind::QuadOverLin(x, y) = expr.kind() {
-        validate_scalar(y, "quad_over_lin denominator")?;
-        validate_expression(y, model)?;
-        // A variable denominator requires a dense cone formulation.
-        if evaluate_constant(y).is_none() {
-            return x.try_shape()?.validate_storage();
+        // Sparse reductions read the literal directly. Only the denominator
+        // needs a visit, and only an oversized numerator requires proof that
+        // the ratio can be folded without building a dense cone.
+        if let Some(input) = sparse_reduction_input(node) {
+            if let ExprKind::QuadOverLin(_, y) = node.kind() {
+                let mut fold = inside_fold;
+                if !inside_fold {
+                    if let Err(error) = input.shape().validate_storage() {
+                        required_folds.push((y, error));
+                        fold = true;
+                    }
+                }
+                pending.push((y, fold));
+            }
+        } else {
+            node.kind()
+                .for_each_child_rev(|child| pending.push((child, inside_fold)));
+        }
+    }
+
+    // Validate all nested shapes before folding each outermost denominator.
+    for (denominator, storage_error) in required_folds {
+        if evaluate_constant(denominator).is_none() {
+            return Err(storage_error);
         }
     }
     Ok(())
