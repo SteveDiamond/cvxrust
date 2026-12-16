@@ -124,7 +124,10 @@ impl Expr {
             ExprKind::Trace(a) => a.sign(),
 
             // Nonlinear atoms with known signs
-            ExprKind::Norm1(_) | ExprKind::Norm2(_) | ExprKind::NormInf(_) => Sign::Nonnegative,
+            ExprKind::Norm1(_)
+            | ExprKind::Norm2(_)
+            | ExprKind::NormInf(_)
+            | ExprKind::MatrixNorm(..) => Sign::Nonnegative,
             ExprKind::Abs(_) => Sign::Nonnegative,
             ExprKind::Pos(_) => Sign::Nonnegative,
             ExprKind::NegPart(_) => Sign::Nonnegative,

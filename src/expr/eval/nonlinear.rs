@@ -23,8 +23,12 @@ pub(super) fn eval_norm1(a: &Array) -> f64 {
 }
 
 pub(super) fn eval_norminf(a: &Array) -> f64 {
+    max_abs(stored_values(a).iter().copied())
+}
+
+fn max_abs(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut largest = 0.0_f64;
-    for &value in stored_values(a) {
+    for value in values {
         // f64::max would silently discard a NaN entry.
         if value.is_nan() {
             return f64::NAN;
@@ -32,6 +36,28 @@ pub(super) fn eval_norminf(a: &Array) -> f64 {
         largest = largest.max(value.abs());
     }
     largest
+}
+
+pub(super) fn eval_matrix_norm(a: &Array, axis: usize) -> f64 {
+    match a {
+        Array::Scalar(v) => v.abs(),
+        Array::Dense(m) if axis == 0 => {
+            max_abs(m.column_iter().map(|col| col.iter().map(|x| x.abs()).sum()))
+        }
+        Array::Dense(m) => max_abs(m.row_iter().map(|row| row.iter().map(|x| x.abs()).sum())),
+        Array::Sparse(m) if axis == 0 => max_abs(
+            m.col_iter()
+                .map(|col| col.values().iter().map(|x| x.abs()).sum()),
+        ),
+        Array::Sparse(m) => {
+            // A CSC matrix may have many more rows than stored entries.
+            let mut rows = std::collections::HashMap::new();
+            for (row, _, value) in m.triplet_iter() {
+                *rows.entry(row).or_insert(0.0) += value.abs();
+            }
+            max_abs(rows.into_values())
+        }
+    }
 }
 
 // The sum of squares is (sum + residual) * scale^2. Keep the low bits

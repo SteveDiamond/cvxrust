@@ -158,7 +158,7 @@ impl Expr {
                     Curvature::Unknown
                 }
             }
-            ExprKind::Abs(x) => {
+            ExprKind::Abs(x) | ExprKind::MatrixNorm(x, _) => {
                 // Convex when argument is affine
                 if x.curvature().is_affine() {
                     Curvature::Convex

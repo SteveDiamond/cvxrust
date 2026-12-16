@@ -9,7 +9,6 @@ SPDX-License-Identifier: Apache-2.0
 //! and require DCP composition rules to be applied correctly.
 
 use crate::atoms::broadcast::broadcast_elementwise_exprs;
-use crate::atoms::sum_axis;
 use crate::expr::{Expr, ExprKind};
 
 // Norms (all convex)
@@ -92,10 +91,10 @@ pub fn norm(x: &Expr, p: f64) -> Expr {
         .filter(|s| s.is_matrix() && s.rows() > 0 && s.cols() > 1);
     match (p, matrix) {
         (1.0, Some(s)) if s.rows() == 1 => norm_inf(x),
-        (1.0, Some(_)) => norm_inf(&sum_axis(&abs(x), 0)),
+        (1.0, Some(_)) => Expr::new(ExprKind::MatrixNorm(x.clone(), 0)),
         (1.0, None) => norm1(x),
         (f64::INFINITY, Some(s)) if s.rows() == 1 => norm1(x),
-        (f64::INFINITY, Some(_)) => norm_inf(&sum_axis(&abs(x), 1)),
+        (f64::INFINITY, Some(_)) => Expr::new(ExprKind::MatrixNorm(x.clone(), 1)),
         (f64::INFINITY, None) => norm_inf(x),
         _ => panic!("unsupported norm order {p}, expected 1, 2 or positive infinity"),
     }

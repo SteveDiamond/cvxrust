@@ -43,6 +43,7 @@ pub(crate) fn evaluate_constant(expr: &Expr) -> Option<ConstantEvaluation> {
         | ExprKind::Norm1(a)
         | ExprKind::Norm2(a)
         | ExprKind::NormInf(a)
+        | ExprKind::MatrixNorm(a, _)
         | ExprKind::Abs(a)
         | ExprKind::Pos(a)
         | ExprKind::NegPart(a)
@@ -126,7 +127,7 @@ fn all_entries(array: &Array, predicate: impl Fn(f64) -> bool) -> bool {
         Array::Dense(m) => m.iter().all(|&v| predicate(v)),
         Array::Sparse(m) => {
             m.values().iter().all(|&v| predicate(v))
-                && (m.nnz() == m.nrows() * m.ncols() || predicate(0.0))
+                && (predicate(0.0) || m.nrows().checked_mul(m.ncols()) == Some(m.nnz()))
         }
     }
 }

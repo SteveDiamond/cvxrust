@@ -641,6 +641,30 @@ fn test_eval_singleton_norm_inf_preserves_nan() -> Result<()> {
 }
 
 #[test]
+fn sparse_matrix_norms_sum_only_stored_entries() -> Result<()> {
+    let rows = isize::MAX as usize / size_of::<f64>();
+    let matrix = nalgebra_sparse::CscMatrix::try_from_csc_data(
+        rows,
+        2,
+        vec![0, 2, 3],
+        vec![0, rows - 1, rows - 1],
+        vec![-3.0, 4.0, -5.0],
+    )
+    .unwrap();
+    let x = constant(matrix);
+    let ctx = TestCtx(HashMap::new());
+    for (p, expected) in [(1.0, 7.0), (f64::INFINITY, 9.0)] {
+        let expr = norm(&x, p);
+        assert!((expr.value(&ctx)?.as_scalar()? - expected).abs() < 1e-12);
+        let Some(ConstantEvaluation::Value(folded)) = evaluate_constant(&expr) else {
+            panic!("expected a finite matrix norm");
+        };
+        assert!((folded.as_scalar()? - expected).abs() < 1e-12);
+    }
+    Ok(())
+}
+
+#[test]
 fn test_eval_matrix_norms_preserve_nonfinite_entries() -> Result<()> {
     let ctx = TestCtx(HashMap::new());
     for (first, last) in [

@@ -103,6 +103,8 @@ pub(crate) enum ExprKind {
     Norm2(Expr),
     /// Largest absolute entry.
     NormInf(Expr),
+    /// Maximum sum of absolute entries along the given matrix axis.
+    MatrixNorm(Expr, usize),
     /// Absolute value (elementwise).
     Abs(Expr),
     /// Positive part: `max(x, 0)` (elementwise).
@@ -199,6 +201,7 @@ impl Expr {
                 | ExprKind::Norm1(_)
                 | ExprKind::Norm2(_)
                 | ExprKind::NormInf(_)
+                | ExprKind::MatrixNorm(..)
                 | ExprKind::QuadForm(_, _)
                 | ExprKind::SumSquares(_)
                 | ExprKind::QuadOverLin(_, _) => Shape::scalar(),

@@ -35,6 +35,7 @@ impl Expr {
             | ExprKind::Norm1(a)
             | ExprKind::Norm2(a)
             | ExprKind::NormInf(a)
+            | ExprKind::MatrixNorm(a, _)
             | ExprKind::Abs(a)
             | ExprKind::Pos(a)
             | ExprKind::NegPart(a)
